@@ -35,6 +35,7 @@
 <button id="jumpDown" type="button" aria-label="Scroll to latest" data-do="chatBottom"></button>
 <input type="file" id="pick" multiple hidden>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
+<input type="file" id="bgFile" accept="image/*" hidden>
 <dialog></dialog>
 <div id="toast" role="status"></div>
 <script src="buddy.js"></script>
@@ -45,10 +46,11 @@
 <script src="chat.js"></script>
 <script src="workspace.js"></script>
 <script src="settings.js"></script>
+<script src="update.js"></script>
 <script src="call.js"></script>
 <script>
 App.$('header>.icon').innerHTML=App.icon('Menu');App.$('#callBtn').innerHTML=App.icon('Call')+'<span>Call</span>';App.$('#attachBtn').innerHTML=App.icon('plus');
-App.$('#jumpDown').innerHTML=App.icon('down');App.paint();App.render();setTimeout(()=>App.runDailyAutomations&&App.runDailyAutomations(),900);
+App.$('#jumpDown').innerHTML=App.icon('down');App.paint();App.render();App.loadBackground&&App.loadBackground();setTimeout(()=>App.runDueAutomations&&App.runDueAutomations(),900);
 </script>
 </body>
 </html>

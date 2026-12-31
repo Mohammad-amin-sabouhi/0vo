@@ -14,7 +14,7 @@ function listPage(cfg) {
       const add = cfg.add ? B(cfg.add, cfg.addLabel || 'New', 'plus', 'primary') : '';
       main.innerHTML = `<section><div class="bar"><div class="row" style="gap:6px;min-width:0">${cfg.back ? I('go:' + cfg.back, 'back', 'Back') : ''}<h1>${esc(cfg.title)}</h1></div><div class="headActions">${cfg.headActions || ''}${add}</div></div>
         ${cfg.intro ? `<p class="mut">${esc(cfg.intro)}</p>` : ''}
-        ${cfg.tools === false ? '' : `<div class="toolbar"><input id="query" type="search" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" value="${esc(uiSearch(cfg))}" autocomplete="off"><select id="filter" aria-label="Filter"></select><select id="sort" aria-label="Sort">${['Recent', 'A–Z', 'Oldest'].map(s => opt(s, s, uiSort())).join('')}</select>${cfg.layoutToggle ? I('lib:layout', 'Tools', 'Switch layout') : ''}</div>`}
+        ${cfg.tools === false ? '' : `<div class="toolbar"><input id="query" type="search" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" value="${esc(uiSearch(cfg))}" autocomplete="off">${typeof cfg.filters === 'function' || (cfg.filters && cfg.filters.length) ? '<select id="filter" aria-label="Filter"></select>' : ''}<select id="sort" aria-label="Sort">${['Recent', 'A–Z', 'Oldest'].map(s => opt(s, s, uiSort())).join('')}</select>${cfg.layoutToggle ? I('lib:layout', 'Tools', 'Switch layout') : ''}</div>`}
         <div class="count" id="listCount"></div><div id="listBody"></div></section>`;
       paint(); bindList(cfg);
     },
@@ -184,47 +184,59 @@ const memoriesCfg = {
     return { rows: `<div class="records memories">${items.map(x => `<article class="record"><button class="read" data-do="mem:edit:${x.id}"><span class="grow"><em>${esc(x.category || 'Fact')}</em><strong>${esc(x.name)}</strong>${x.desc ? `<span class="desc">${esc(x.desc)}</span>` : ''}<small>${esc(fmtDate(x.createdAt))}</small></span></button><div class="options">${I('mem:pin:' + x.id, 'pin', 'Pin', x.pinned ? 'active' : '')}${I('mem:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
   },
 };
-App.pages.Memories = listPage(memoriesCfg);
+App.pages.memories = listPage(memoriesCfg);
 App.actions.mem = ([sub, id]) => {
   const x = App.db.memories.find(i => i.id === id);
   if (sub === 'new' || sub === 'edit') {
     const m = x || { name: '', desc: '', category: 'Facts', pinned: false };
-    openSheet(x ? 'Edit memory' : 'New memory', nlInput('mmName', 'Title', m.name, 'e.g. Prefer short answers') + areaInput('mmDesc', 'Detail', m.desc, 3) + `<label>Category<select id="mmCat">${['Preferences', 'Facts', 'Projects'].map(c => opt(c, c, m.category)).join('')}</select></label><label class="checkboxRow"><input id="mmPin" type="checkbox" ${m.pinned ? 'checked' : ''}>Pin this memory</label>`,
-      { foot: `<button class="primary grow" type="button" id="mmSave">Save memory</button>`, after(el) { el.querySelector('#mmName').focus(); el.querySelector('#mmSave').onclick = () => { const name = el.querySelector('#mmName').value.trim(); if (!name) return toast('Enter a title'); upsert(App.db.memories, { id: x?.id || uid(), name, desc: el.querySelector('#mmDesc').value.trim(), category: el.querySelector('#mmCat').value, pinned: el.querySelector('#mmPin').checked, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Memory saved'); }; } });
+    openSheet(x ? 'Edit memory' : 'New memory', nlInput('mmName', 'Title', m.name, 'e.g. Prefer short answers') + areaInput('mmDesc', 'Detail', m.desc, 3) + `<label>Category<select id="mmCat">${['Preferences', 'Facts', 'Projects'].map(c => opt(c, c, m.category)).join('')}</select></label><label class="checkboxRow"><input id="mmPin" type="checkbox" ${m.pinned ? 'checked' : ''}>Pin this memory</label><p class="hint">Memories are shared with the model in every chat. You can turn this off in Settings → Chat.</p>`,
+      { foot: `${x ? B('mem:del:' + id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="mmSave">Save memory</button>`, after(el) { el.querySelector('#mmName').focus(); el.querySelector('#mmSave').onclick = () => { const name = el.querySelector('#mmName').value.trim(); if (!name) return toast('Enter a title'); upsert(App.db.memories, { id: x?.id || uid(), name, desc: el.querySelector('#mmDesc').value.trim(), category: el.querySelector('#mmCat').value, pinned: el.querySelector('#mmPin').checked, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Memory saved'); }; } });
   }
 };
 App.actions['mem:pin'] = ([id]) => { const m = App.db.memories.find(i => i.id === id); if (!m) return; m.pinned = !m.pinned; save(); render(); };
 App.actions['mem:del'] = ([id]) => { confirmSheet('Delete memory?', 'The assistant will no longer see it.', () => { App.db.memories = App.db.memories.filter(i => i.id !== id); save(); render(); toast('Deleted'); }, 'Delete'); };
 
 /* ---------- Projects ---------- */
+function projectChats(p) { return App.db.chats.filter(c => !c.archived && (c.projectId === p.id || p.chatId === c.id)); }
 const projectsCfg = {
   title: 'Projects', add: 'proj:new', addLabel: 'New project', back: 'tools',
-  intro: 'Group chats, files and instructions for a piece of work.',
+  intro: 'Group chats, files and instructions for a piece of work. Project instructions and files are shared with every chat in the project.',
   build(q) {
     let items = App.db.projects.filter(x => matchQ([x.name, x.desc, x.instructions].join(' '), q));
     items = sortItems(items, x => x);
     if (!items.length) return { rows: '', text: q ? 'No projects match.' : 'No projects yet. Create one to give a chat shared context.' };
-    return { rows: `<div class="catalog cols">${items.map(x => { const chat = App.db.chats.find(c => c.id === x.chatId); return `<article class="entry"><div class="entryTop"><span class="mark brandMark">${icon('Projects')}</span><div class="grow"><strong>${esc(x.name)}</strong><small>${esc(x.desc || 'No description')}</small><small>${chat ? 'Chat: ' + esc(chat.name) : 'No linked chat'} · ${(x.files || []).length} files</small></div></div><div class="entryActions"><span class="signal">${esc(fmtDate(x.createdAt))}</span>${B('proj:edit:' + x.id, 'Open', 'next', 'direct')}${I('proj:del:' + x.id, 'trash', 'Delete')}</div></article>`; }).join('')}</div>` };
+    return { rows: `<div class="catalog cols">${items.map(x => { const chats = projectChats(x); return `<article class="entry"><div class="entryTop"><span class="mark brandMark">${icon('Projects')}</span><div class="grow"><strong>${esc(x.name)}</strong><small>${esc(x.desc || 'No description')}</small><small>${chats.length} chat${chats.length === 1 ? '' : 's'} · ${(x.files || []).length} file${(x.files || []).length === 1 ? '' : 's'}</small></div></div><div class="entryActions"><span class="signal">${esc(fmtDate(x.createdAt))}</span>${I('proj:chat:' + x.id, 'plus', 'New chat in project')}${B('proj:edit:' + x.id, 'Open', 'next', 'direct')}${I('proj:del:' + x.id, 'trash', 'Delete')}</div></article>`; }).join('')}</div>` };
   },
 };
-App.pages.Projects = listPage(projectsCfg);
+App.pages.projects = listPage(projectsCfg);
 App.actions.proj = ([sub, id]) => {
   const x = App.db.projects.find(i => i.id === id);
+  if (sub === 'chat' && x) {
+    const c = { id: uid(), name: 'New chat', messages: [], projectId: x.id, createdAt: Date.now(), updatedAt: Date.now() };
+    App.db.chats.unshift(c); App.db.currentChatId = c.id; save(); go('Chat'); toast('New chat in ' + x.name); return;
+  }
   if (sub === 'new' || sub === 'edit') {
     const p = x || { name: '', desc: '', instructions: '', chatId: '', files: [] };
-    const chats = App.db.chats.filter(c => !c.archived);
+    const chats = App.db.chats.filter(c => !c.archived).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const linked = new Set(chats.filter(c => c.projectId === p.id || (p.chatId && c.id === p.chatId)).map(c => c.id));
     const lib = App.db.library.filter(l => l.content);
-    const body = nlInput('pjName', 'Project name', p.name) + areaInput('pjDesc', 'Description', p.desc, 2) + areaInput('pjInstr', 'Instructions for the assistant', p.instructions, 3, 'Shared with every chat linked to this project') +
-      `<label>Linked chat<select id="pjChat"><option value="">No linked chat</option>${chats.map(c => opt(c.id, c.name, p.chatId)).join('')}</select></label>` +
-      `<h4 style="margin-left:0">Files</h4>${lib.length ? `<div class="modelPickList">${lib.slice(0, 60).map(l => `<label><input type="checkbox" data-pjfile="${l.id}" ${p.files?.includes(l.id) ? 'checked' : ''}><span>${esc(l.name)}</span></label>`).join('')}</div>` : '<small class="mut">Add files in Library first.</small>'}`;
+    const body = nlInput('pjName', 'Project name', p.name) + areaInput('pjDesc', 'Description', p.desc, 2) + areaInput('pjInstr', 'Instructions for the assistant', p.instructions, 3, 'Shared with every chat in this project') +
+      `<h4 style="margin-left:0">Chats in this project</h4>${chats.length ? `<div class="modelPickList">${chats.slice(0, 80).map(c => `<label><input type="checkbox" data-pjchat="${c.id}" ${linked.has(c.id) ? 'checked' : ''}><span>${esc(c.name || 'New chat')}</span></label>`).join('')}</div>` : '<small class="mut">No chats yet. Save the project, then tap the plus button on its card.</small>'}` +
+      `<h4 style="margin-left:0">Files</h4>${lib.length ? `<div class="modelPickList">${lib.slice(0, 60).map(l => `<label><input type="checkbox" data-pjfile="${l.id}" ${p.files?.includes(l.id) ? 'checked' : ''}><span>${esc(l.name)}</span></label>`).join('')}</div>` : '<small class="mut">Add files in Library first.</small>'}${x ? `<div class="row" style="margin-top:10px">${B('proj:chat:' + x.id, 'Start a chat in this project', 'plus', 'soft grow')}</div>` : ''}`;
     openSheet(x ? 'Project' : 'New project', body, {
       foot: `${x ? B('proj:del:' + x.id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="pjSave">Save project</button>`,
       after(el) {
         el.querySelector('#pjName').focus();
         el.querySelector('#pjSave').onclick = () => {
           const name = el.querySelector('#pjName').value.trim(); if (!name) return toast('Enter a project name');
+          const pid = x?.id || uid();
+          const pickedChats = new Set([...el.querySelectorAll('[data-pjchat]:checked')].map(c => c.dataset.pjchat));
           const files = [...el.querySelectorAll('[data-pjfile]:checked')].map(c => c.dataset.pjfile);
-          upsert(App.db.projects, { id: x?.id || uid(), name, desc: el.querySelector('#pjDesc').value.trim(), instructions: el.querySelector('#pjInstr').value.trim(), chatId: el.querySelector('#pjChat').value, files, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() });
+          for (const c of App.db.chats) {
+            if (pickedChats.has(c.id)) { c.projectId = pid; App.db.projects.forEach(o => { if (o.id !== pid && o.chatId === c.id) o.chatId = ''; }); }
+            else if (c.projectId === pid || (x?.chatId && c.id === x.chatId)) delete c.projectId;
+          }
+          upsert(App.db.projects, { id: pid, name, desc: el.querySelector('#pjDesc').value.trim(), instructions: el.querySelector('#pjInstr').value.trim(), chatId: [...pickedChats][0] || '', files, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() });
           save(); closeSheet(); render(); toast('Project saved');
         };
       },
@@ -234,48 +246,56 @@ App.actions.proj = ([sub, id]) => {
 App.actions['proj:del'] = ([id]) => { confirmSheet('Delete project?', 'Linked chats stay in your history.', () => { App.db.projects = App.db.projects.filter(i => i.id !== id); save(); closeSheet(); render(); toast('Deleted'); }, 'Delete'); };
 
 /* ---------- Automations ---------- */
+const AUTO_TRIGGERS = [
+  ['Manual', 'Manual only'], ['Daily', 'Daily when 0vo opens'], ['Every 6 hours', 'Every 6 hours when 0vo opens'], ['Every 12 hours', 'Every 12 hours when 0vo opens'],
+];
+const AUTO_LABEL = Object.fromEntries(AUTO_TRIGGERS);
 const autoCfg = {
   title: 'Automation', add: 'auto:new', addLabel: 'New automation', back: 'tools',
-  intro: 'Run a saved prompt in a new chat. Daily automations run once per day when you open 0vo.',
+  intro: 'Run a saved prompt in a new chat. Scheduled automations run when you open 0vo and their interval is due.',
   build(q) {
     let items = App.db.automations.filter(x => matchQ([x.name, x.prompt].join(' '), q));
     items = sortItems(items, x => x);
-    if (!items.length) return { rows: '', text: q ? 'No automations match.' : 'No automations yet. Save a prompt you run often.' };
-    return { rows: `<div class="records automation">${items.map(x => `<article class="record"><button class="read" data-do="auto:edit:${x.id}"><span class="mark t1">${icon('bolt')}</span><span class="grow"><em>${x.enabled ? 'Enabled' : 'Disabled'} · ${esc(x.trigger || 'Manual')}</em><strong>${esc(x.name)}</strong><span class="desc">${esc(x.prompt || '')}</span><small>${x.lastRun ? 'Last run ' + esc(fmtRelative(x.lastRun)) : 'Never run'}</small></span></button><div class="options">${I('auto:run:' + x.id, 'play', 'Run now')}${I('auto:toggle:' + x.id, 'pause', x.enabled ? 'Disable' : 'Enable')}${I('auto:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
+    if (!items.length) return { rows: '', text: q ? 'No automations match.' : 'No automations yet. Save a prompt you run often, or schedule a daily briefing.' };
+    return { rows: `<div class="records automation">${items.map(x => `<article class="record"><button class="read" data-do="auto:edit:${x.id}"><span class="mark t1">${icon('bolt')}</span><span class="grow"><em>${x.enabled ? 'Enabled' : 'Disabled'} · ${esc(AUTO_LABEL[x.trigger] || x.trigger || 'Manual')}</em><strong>${esc(x.name)}</strong><span class="desc">${esc(x.prompt || '')}</span><small>${x.lastRun ? 'Last run ' + esc(fmtRelative(x.lastRun)) : 'Never run'}</small></span></button><div class="options">${I('auto:run:' + x.id, 'play', 'Run now')}${I('auto:toggle:' + x.id, 'pause', x.enabled ? 'Disable' : 'Enable')}${I('auto:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
   },
 };
-App.pages.Automation = listPage(autoCfg);
+App.pages.automation = listPage(autoCfg);
 App.actions.auto = ([sub, id]) => {
   const x = App.db.automations.find(i => i.id === id);
   if (sub === 'new' || sub === 'edit') {
     const a = x || { name: '', prompt: '', trigger: 'Manual', enabled: true };
-    openSheet(x ? 'Edit automation' : 'New automation', nlInput('auName', 'Name', a.name, 'e.g. Morning briefing') + areaInput('auPrompt', 'Prompt', a.prompt, 4, 'What should the assistant do?') + `<label>Trigger<select id="auTrig">${['Manual', 'Daily'].map(t => opt(t, t === 'Daily' ? 'Daily on open' : 'Manual only', a.trigger)).join('')}</select></label><label class="checkboxRow"><input id="auEnabled" type="checkbox" ${a.enabled ? 'checked' : ''}>Enabled</label>`,
-      { foot: `<button class="primary grow" type="button" id="auSave">Save automation</button>`, after(el) { el.querySelector('#auName').focus(); el.querySelector('#auSave').onclick = () => { const name = el.querySelector('#auName').value.trim(), prompt = el.querySelector('#auPrompt').value.trim(); if (!name || !prompt) return toast('Enter a name and a prompt'); upsert(App.db.automations, { id: x?.id || uid(), name, prompt, trigger: el.querySelector('#auTrig').value, enabled: el.querySelector('#auEnabled').checked, lastRun: x?.lastRun || 0, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Automation saved'); }; } });
+    openSheet(x ? 'Edit automation' : 'New automation', nlInput('auName', 'Name', a.name, 'e.g. Morning briefing') + areaInput('auPrompt', 'Prompt', a.prompt, 4, 'What should the assistant do?') + `<label>Trigger<select id="auTrig">${AUTO_TRIGGERS.map(([v, l]) => opt(v, l, a.trigger)).join('')}</select></label><label class="checkboxRow"><input id="auEnabled" type="checkbox" ${a.enabled ? 'checked' : ''}>Enabled</label><p class="hint">Tap the play button on the card to run an automation now. It starts a new chat with your prompt and uses your chat model.</p>`,
+      { foot: `${x ? B('auto:del:' + x.id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="auSave">Save automation</button>`, after(el) { el.querySelector('#auName').focus(); el.querySelector('#auSave').onclick = () => { const name = el.querySelector('#auName').value.trim(), prompt = el.querySelector('#auPrompt').value.trim(); if (!name || !prompt) return toast('Enter a name and a prompt'); upsert(App.db.automations, { id: x?.id || uid(), name, prompt, trigger: el.querySelector('#auTrig').value, enabled: el.querySelector('#auEnabled').checked, lastRun: x?.lastRun || 0, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Automation saved'); }; } });
   }
 };
 App.actions['auto:run'] = ([id]) => runAutomation(id);
 App.actions['auto:toggle'] = ([id]) => { const a = App.db.automations.find(i => i.id === id); if (!a) return; a.enabled = !a.enabled; save(); render(); toast(a.enabled ? 'Enabled' : 'Disabled'); };
-App.actions['auto:del'] = ([id]) => { confirmSheet('Delete automation?', 'This cannot be undone.', () => { App.db.automations = App.db.automations.filter(i => i.id !== id); save(); render(); toast('Deleted'); }, 'Delete'); };
+App.actions['auto:del'] = ([id]) => { confirmSheet('Delete automation?', 'This cannot be undone.', () => { App.db.automations = App.db.automations.filter(i => i.id !== id); save(); closeSheet(); render(); toast('Deleted'); }, 'Delete'); };
 function runAutomation(id, silent = false) {
   const a = App.db.automations.find(i => i.id === id); if (!a) return;
-  if (!a.enabled) return toast('Enable the automation first');
-  if (App.active) return toast('Finish the current response first');
-  if (!App.modelSelection()) { toast('Add a model provider first'); return; }
+  if (!a.enabled) { if (!silent) toast('Enable the automation first'); return; }
+  if (App.active) { if (!silent) toast('Finish the current response first'); return; }
+  if (!App.modelSelection()) { if (!silent) { toast('Add a model provider first'); go('providers'); } return; }
   if (!silent) closeSheet();
-  const c = { id: uid(), name: a.name, messages: [], createdAt: Date.now(), updatedAt: Date.now() };
+  const c = { id: uid(), name: a.name, messages: [], automationId: a.id, createdAt: Date.now(), updatedAt: Date.now() };
   App.db.chats.unshift(c); App.db.currentChatId = c.id; a.lastRun = Date.now(); save();
+  logActivity('Automation · ' + a.name);
   go('Chat');
-  setTimeout(() => App.chat.send(a.prompt, []), 60);
+  setTimeout(() => App.chat.send(a.prompt, []), 80);
 }
 App.runAutomation = runAutomation;
-App.runDailyAutomations = () => {
-  const today = todayISO();
-  for (const a of App.db.automations) {
-    if (!a.enabled || a.trigger !== 'Daily') continue;
-    const last = a.lastRun ? new Date(a.lastRun).toLocaleDateString('sv-SE') : '';
-    if (last !== today) { runAutomation(a.id, true); break; }
-  }
+function automationDue(a) {
+  if (!a.enabled || !a.trigger || a.trigger === 'Manual') return false;
+  if (!a.lastRun) return true;
+  if (a.trigger === 'Daily') return new Date(a.lastRun).toLocaleDateString('sv-SE') !== todayISO();
+  const every = a.trigger === 'Every 6 hours' ? 6 * 3600e3 : a.trigger === 'Every 12 hours' ? 12 * 3600e3 : 0;
+  return every > 0 && Date.now() - a.lastRun >= every;
+}
+App.runDueAutomations = () => {
+  for (const a of App.db.automations) if (automationDue(a)) { runAutomation(a.id, true); break; }
 };
+App.runDailyAutomations = App.runDueAutomations;
 
 /* ---------- Upcoming & Activity ---------- */
 App.pages.upcoming = {
@@ -310,6 +330,7 @@ const toolGroups = [
     ['__call', 'Voice call', 'Talk to your agent with real speech', 'Call'],
   ]],
   ['App', [
+    ['update', 'App Updates', 'Check GitHub releases and install a new version', 'download'],
     ['settings', 'Settings', 'Theme, chat behaviour and data', 'Settings'],
     ['help', 'Help & Support', 'How to connect and use 0vo', 'info'],
     ['about', 'About 0vo', 'Version and credits', 'Memories'],
@@ -321,7 +342,7 @@ App.pages.Tools = {
     main.innerHTML = `<section class="narrow"><div class="bar"><h1>Tools</h1><div class="headActions">${I('search', 'search', 'Search')}</div></div>
       <p class="mut">Your agent, your keys, your data. Everything runs directly from this device.</p>
       ${toolGroups.map(([group, items]) => `<h4 class="groupTitle">${group}${group === 'AI' ? `<span class="badge">${configured ? configured + ' provider' + (configured > 1 ? 's' : '') : 'Not configured'}</span>` : ''}</h4><div class="settingsGroup">${items.map(([k, title, sub, ic]) => `<button type="button" data-do="${k === '__call' ? 'call' : 'go:' + k}"><span class="symbol">${icon(ic)}</span><span class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`).join('')}</div>`).join('')}
-      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.2.0')}</p></section>`;
+      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.3.0')}</p></section>`;
     paint();
   },
 };

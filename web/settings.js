@@ -343,16 +343,42 @@ App.actions.choosemodel = () => App.openModelPicker?.();
 /* ================= Settings ================= */
 const prefSwitch = (k, label, desc = '') => `<label><span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span><input class="switch" type="checkbox" data-pref="${k}" ${prefs[k] ? 'checked' : ''}></label>`;
 const prefSelect = (k, label, values) => `<label><span>${esc(label)}</span><select data-pref="${k}">${values.map(v => opt(v, v, prefs[k])).join('')}</select></label>`;
+const TONE_PREVIEW = {
+  Default: ['#ffffff', '#8b8e99', '#e6e6ed'], Aurora: ['#eef0ff', '#7c3aed', '#06b6d4'], Midnight: ['#070b14', '#3b82f6', '#a78bfa'],
+  Sepia: ['#f7f1e5', '#b0804c', '#3a2f22'], Rose: ['#fdf5f8', '#e0528a', '#3a2630'], Forest: ['#f4f9f5', '#2f7d57', '#1e2e24'], AMOLED: ['#000000', '#3a3a44', '#f5f5f7'],
+};
+const TONE_DESC = { Default: 'Clean white and charcoal', Aurora: 'Soft violet and cyan', Midnight: 'Deep blue night', Sepia: 'Warm paper and ink', Rose: 'Soft pink tint', Forest: 'Calm green', AMOLED: 'True black for dark screens' };
+function toneTilesHTML() {
+  return `<div class="toneGrid">${App.TONES.map(t => { const c = TONE_PREVIEW[t] || TONE_PREVIEW.Default; return `<button type="button" class="toneTile${prefs.tone === t ? ' on' : ''}" data-do="settone:${t}" aria-pressed="${prefs.tone === t}" title="${esc(TONE_DESC[t] || t)}"><span class="tonePreview" style="background:linear-gradient(135deg,${c[0]} 0 46%,${c[1]} 46% 72%,${c[2]} 72%)"></span><span>${esc(t)}</span></button>`; }).join('')}</div>`;
+}
+function bgTilesHTML() {
+  const labels = { Default: 'Plain', Glow: 'Glow', Aurora: 'Aurora', Mesh: 'Mesh', Dots: 'Dots', Grid: 'Grid', Image: 'Photo' };
+  return `<div class="bgGrid">${App.BACKGROUNDS.map(b => `<button type="button" class="bgTile${prefs.background === b ? ' on' : ''}" data-do="setbg:${b}" aria-pressed="${prefs.background === b}"><span class="bgPreview bg-prev-${b.toLowerCase()}"></span><span>${esc(labels[b] || b)}</span></button>`).join('')}</div>`;
+}
 App.pages.settings = {
   render() {
+    const glass = Number(prefs.glass) || 72, blur = Number(prefs.blur ?? 22);
     main.innerHTML = `<section class="narrow">${head('Settings', 'tools')}
       <p class="mut">Changes save automatically on this device.</p>
       <h4 class="groupTitle">Appearance</h4>
-      <div class="preferenceRows" style="padding-top:12px">
-        <div class="themeRow" role="group" aria-label="Theme" style="margin-bottom:10px">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], prefs.theme === t ? 'current' : '')).join('')}</div>
-        <label><span>Accent${prefs.accent === 'Mono' ? '<small>White / monochrome</small>' : ''}</span><span class="colors">${Object.keys(App.ACCENTS).map(n => `<button type="button" data-do="setaccent:${n}" aria-label="${n} accent" aria-pressed="${prefs.accent === n}" style="background:${n === 'Mono' ? 'linear-gradient(135deg,#18181b 50%,#f4f4f5 50%)' : App.ACCENTS[n][0]}"></button>`).join('')}</span></label>
+      <div class="preferenceRows" style="padding-top:12px;padding-bottom:6px">
+        <div class="settingBlock"><div class="miniLabel">Theme</div><div class="themeRow" role="group" aria-label="Theme" style="margin-bottom:4px">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], prefs.theme === t ? 'current' : '')).join('')}</div></div>
+        <div class="settingBlock"><div class="miniLabel">Color theme</div>${toneTilesHTML()}</div>
+        <div class="settingBlock"><div class="miniLabel">Accent · ${prefs.accent === 'Mono' ? 'white / monochrome' : esc(prefs.accent)}</div><div class="colors">${Object.keys(App.ACCENTS).map(n => `<button type="button" data-do="setaccent:${n}" aria-label="${n} accent" aria-pressed="${prefs.accent === n}" style="background:${n === 'Mono' ? 'linear-gradient(135deg,#18181b 50%,#f4f4f5 50%)' : `linear-gradient(135deg,${App.ACCENTS[n][0]} 50%,${App.ACCENTS[n][1]} 50%)`}"></button>`).join('')}</div></div>
         ${prefSelect('fontSize', 'Text size', ['Small', 'Default', 'Large'])}
         ${prefSelect('density', 'Density', ['Comfortable', 'Compact'])}
+      </div>
+      <h4 class="groupTitle">Background &amp; effects</h4>
+      <div class="preferenceRows" style="padding-top:12px;padding-bottom:6px">
+        <div class="settingBlock"><div class="miniLabel">Background</div>${bgTilesHTML()}
+          <div class="row wrap" style="margin-top:10px">${B('bgPick', prefs.bgImage ? 'Change background image' : 'Choose a background image', 'upload', 'soft')}${prefs.bgImage ? B('bgClear', 'Remove image', 'trash', 'soft danger') : ''}</div>
+          <p class="hint" style="margin:10px 0 4px">Backgrounds sit behind the chat and glass bars. A photo is resized on this phone and saved only on this device.</p>
+        </div>
+        ${prefSwitch('effectsGlow', 'Color glow', 'Tint the glow of floating bars with your accent color.')}
+        ${prefSwitch('effectsGradient', 'Accent gradients', 'Use a richer accent gradient on buttons and the active tab.')}
+        ${prefSwitch('effectsMotion', 'Background motion', 'Slowly move Aurora and Mesh backgrounds.')}
+        <label><span>Glass opacity <small><b id="glassVal">${glass}%</b></small></span><input type="range" class="rangeInput" min="35" max="100" step="1" data-pref="glass" value="${glass}"></label>
+        <label><span>Glass blur <small><b id="blurVal">${blur} px</b></small></span><input type="range" class="rangeInput" min="0" max="36" step="1" data-pref="blur" value="${blur}"></label>
       </div>
       <h4 class="groupTitle">Chat model</h4>
       ${modelSectionHTML()}
@@ -367,25 +393,70 @@ App.pages.settings = {
         ${prefSwitch('showReasoning', 'Show reasoning and tools', 'Show the steps the agent takes.')}
         ${prefSwitch('agentTools', 'Agent tools', 'Allow web search, page reading and calculator (OpenAI-compatible and Anthropic).')}
         ${prefSwitch('timestamps', 'Show timestamps', 'Show the date and time above chats.')}
+        ${prefSwitch('useMemories', 'Use memories', 'Share your saved memories with the model in every chat.')}
       </div>
       <h4 class="groupTitle">Custom instructions</h4>
       <div class="preferenceRows" style="padding-top:4px"><label style="display:block"><span>System prompt<small>Added to every conversation.</small></span><textarea data-pref="systemPrompt" rows="3" placeholder="e.g. Always answer in Persian. Keep replies short." style="margin-top:8px">${esc(prefs.systemPrompt || '')}</textarea></label></div>
       <h4 class="groupTitle">Data</h4>
       <div class="settingsGroup">
+        ${B('go:update', 'Check for updates', 'download', 'full')}
         ${B('export', 'Export backup', 'download', 'full')}
         ${B('import', 'Import backup', 'upload', 'full')}
         ${B('clear', 'Erase all data', 'trash', 'full danger')}
       </div>
       <p class="mut">Backups include chats, workspace items and provider settings without API keys. API keys stay only in this app on this device.</p>
-      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.2.0')}</p>
+      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.3.0')}</p>
     </section>`;
     paint();
   },
 };
 App.actions.setaccent = ([n]) => { if (!App.ACCENTS[n]) return; prefs.accent = n; save(); paint(); App.pages.settings.render(); toast(n === 'Mono' ? 'Accent · White' : 'Accent · ' + n); };
+App.actions.settone = ([t]) => {
+  if (!App.TONES.includes(t)) return;
+  prefs.tone = t;
+  if (t === 'AMOLED' && prefs.theme !== 'Dark') prefs.theme = 'Dark';
+  save(); paint(); if (App.page === 'settings') render(); toast('Color theme · ' + t);
+};
+App.actions.setbg = ([b]) => {
+  if (!App.BACKGROUNDS.includes(b)) return;
+  if (b === 'Image' && !prefs.bgImage) { $('#bgFile').click(); return; }
+  prefs.background = b; save(); paint(); if (App.page === 'settings') render(); toast('Background · ' + b);
+};
+App.actions.bgPick = () => $('#bgFile').click();
+App.actions.bgClear = async () => { await App.setBgImage(''); prefs.bgImage = false; prefs.background = 'Default'; save(); paint(); if (App.page === 'settings') render(); toast('Background image removed'); };
+function readBgImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      let w = img.naturalWidth || 1280, h = img.naturalHeight || 1280;
+      const s = Math.min(1, 1400 / Math.max(w, h)); w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      cv.getContext('2d').drawImage(img, 0, 0, w, h); URL.revokeObjectURL(url);
+      try { resolve(cv.toDataURL('image/jpeg', 0.76)); } catch (e) { reject(e); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read this image')); };
+    img.src = url;
+  });
+}
+$('#bgFile').addEventListener('change', async e => {
+  const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
+  if (!f.type.startsWith('image/')) return toast('Choose an image file');
+  try {
+    toast('Preparing background…');
+    const dataUrl = await readBgImage(f);
+    await App.setBgImage(dataUrl);
+    prefs.background = 'Image'; save(); paint(); if (App.page === 'settings') render();
+    toast('Background image saved');
+  } catch (err) { toast('Background: ' + (err.message || 'could not read image')); }
+});
+document.addEventListener('input', e => {
+  const t = e.target, k = t.dataset?.pref; if (!k || t.type !== 'range') return;
+  prefs[k] = +t.value; save(); paint();
+  const out = t.closest('label')?.querySelector('small b'); if (out) out.textContent = k === 'glass' ? prefs.glass + '%' : prefs.blur + ' px';
+});
 document.addEventListener('change', e => {
   const t = e.target, k = t.dataset?.pref; if (!k) return;
-  prefs[k] = t.type === 'checkbox' ? t.checked : t.value;
+  prefs[k] = t.type === 'checkbox' ? t.checked : t.type === 'range' ? +t.value : t.value;
   save(); paint();
   if (k === 'showReasoning' && App.page === 'Chat') render();
 });
@@ -489,7 +560,7 @@ App.pages.help = {
 };
 App.pages.about = {
   render() {
-    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version ${esc(App.VERSION || '1.2.0')} · Built for Android</small></div></section>`;
+    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version ${esc(App.VERSION || '1.3.0')} · Built for Android</small></div></section>`;
     paint();
   },
 };

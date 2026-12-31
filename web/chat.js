@@ -287,11 +287,16 @@ main.addEventListener('scroll', () => {
 }, { passive: true });
 App.actions.chatBottom = () => { stick = true; document.body.classList.remove('showJump'); main.scrollTo({ top: main.scrollHeight, behavior: 'smooth' }); };
 
+function projectForChat(c) {
+  return App.db.projects.find(p => p.id === c.projectId) || App.db.projects.find(p => p.chatId === c.id) || null;
+}
 function renderThread() {
   const c = currentChat();
   const sel = modelSelection();
+  const proj = projectForChat(c);
   const stamp = c.messages.length ? `${fmtDate(c.createdAt || Date.now())}${prefs.timestamps ? ' · ' + fmtTime(c.updatedAt || Date.now()) : ''}` : '';
-  main.innerHTML = `<div id="thread" data-chat="${esc(c.id)}">${stamp ? `<time>${esc(stamp)}</time>` : ''}${c.messages.length ? c.messages.map((m, i) => messageHTML(m, i)).join('') : welcomeHTML(sel)}<div id="running"></div></div>`;
+  const projTag = proj ? `<button type="button" class="threadProject" data-do="proj:edit:${esc(proj.id)}">${icon('Projects')}<span>${esc(proj.name)}</span>${icon('next')}</button>` : '';
+  main.innerHTML = `<div id="thread" data-chat="${esc(c.id)}">${projTag}${stamp ? `<time>${esc(stamp)}</time>` : ''}${c.messages.length ? c.messages.map((m, i) => messageHTML(m, i)).join('') : welcomeHTML(sel)}<div id="running"></div></div>`;
   main.scrollTop = 0;
   paint(); updateComposer();
   stick = true;
@@ -315,17 +320,21 @@ function buildApiMessages(c, beforeIndex) {
   return out;
 }
 function systemPrompt(c) {
-  const mem = App.db.memories.map(m => `- ${m.name}${m.desc ? ': ' + m.desc : ''}`).join('\n');
-  const proj = App.db.projects.find(p => p.chatId === c.id);
+  const mems = prefs.useMemories === false ? [] : App.db.memories.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  const mem = mems.map(m => `- ${m.name}${m.desc ? ': ' + m.desc : ''}`).join('\n');
+  const proj = projectForChat(c);
+  const projFiles = proj ? (proj.files || []).map(fid => App.db.library.find(l => l.id === fid)).filter(Boolean) : [];
+  const fileText = projFiles.map(l => `### ${l.name}\n${String(l.content || '').slice(0, 8000)}`).join('\n\n');
   return [
     `You are ${prefs.name || '0vo'}, a personal AI agent on the user's Android phone. Today is ${new Date().toDateString()}.`,
     'Be accurate, clear and practical. Use Markdown when it helps: short headings, lists, tables and fenced code blocks with a language tag. Never invent facts, links or API results.',
     prefs.agentTools ? 'You have tools: web_search (search the web), web_fetch (read a URL), calculator (exact math), current_time. Use them when the answer depends on current facts, a given link or precise arithmetic. Cite sources as Markdown links when you used web tools.' : '',
     mem ? `Memories about the user:\n${mem}` : '',
-    proj?.instructions ? `Project instructions (${proj.name}):\n${proj.instructions}` : '',
+    proj ? `Project (${proj.name})${proj.instructions ? ` instructions:\n${proj.instructions}` : ''}${fileText ? `\n\nProject files:\n${fileText.slice(0, 24000)}` : ''}` : '',
     prefs.systemPrompt ? prefs.systemPrompt : '',
   ].filter(Boolean).join('\n\n');
 }
+App.systemPrompt = systemPrompt;
 function saveSnapshot() { try { localStorage.setItem(App.STORE, JSON.stringify({ ...App.db, prefs })); } catch {} }
 
 async function send(text, att = []) {
@@ -526,8 +535,24 @@ App.actions.chatmenu = ([id]) => {
   const c = App.db.chats.find(x => x.id === id); if (!c) return;
   openSheet(c.name || 'Chat',
     B('renamechat:' + id, 'Rename', 'edit', 'full') + B('pinchat:' + id, c.pinned ? 'Unpin' : 'Pin to top', 'pin', 'full') +
+    B('chatproj:' + id, 'Project · ' + (projectForChat(c)?.name || 'None'), 'Projects', 'full') +
     B('dupchat:' + id, 'Duplicate', 'copy', 'full') + B('exportchat:' + id, 'Export as Markdown', 'download', 'full') +
     B('delchat:' + id, 'Delete chat', 'trash', 'full danger'));
+};
+App.actions.chatproj = ([id]) => {
+  const c = App.db.chats.find(x => x.id === id); if (!c) return;
+  const cur = projectForChat(c)?.id || '';
+  if (!App.db.projects.length) {
+    openSheet('Project', `<p class="mut" style="margin-bottom:14px">No projects yet. Create a project to share instructions and files with this chat.</p><div class="row">${B('proj:new', 'New project', 'plus', 'primary grow')}</div>`);
+    return;
+  }
+  openSheet('Project for this chat', `<div class="modelPickList" style="max-height:none">${B('setchatproj:' + id + ':none', 'No project', 'close', 'full')}${App.db.projects.map(p => B('setchatproj:' + id + ':' + p.id, p.name, 'Projects', 'full' + (p.id === cur ? ' active' : ''))).join('')}</div>`);
+};
+App.actions.setchatproj = ([cid, pid]) => {
+  const c = App.db.chats.find(x => x.id === cid); if (!c) return;
+  if (!pid || pid === 'none') delete c.projectId; else if (App.db.projects.some(p => p.id === pid)) c.projectId = pid;
+  c.updatedAt = Date.now(); save(); closeSheet(); if (App.page === 'Chat') render();
+  toast(c.projectId ? 'Moved to ' + (App.db.projects.find(p => p.id === c.projectId)?.name || 'project') : 'Removed from project');
 };
 App.actions.renamechat = ([id]) => {
   const c = App.db.chats.find(x => x.id === id); if (!c) return;

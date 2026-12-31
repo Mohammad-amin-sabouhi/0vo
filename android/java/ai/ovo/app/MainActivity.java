@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -83,6 +84,8 @@ public class MainActivity extends Activity {
     private boolean pendingListen = false;
     private volatile boolean pcmRecording = false, pcmCancel = true, pcmPending = false;
     private volatile AudioRecord audioRecord;
+    private volatile boolean updateBusy = false;
+    private File pendingUpdate = null;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String pendingSpeech = null;
@@ -241,6 +244,16 @@ public class MainActivity extends Activity {
         try { web.destroy(); } catch (Exception ignored) { }
         pool.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingUpdate != null && canInstallPackages()) {
+            File f = pendingUpdate;
+            pendingUpdate = null;
+            installApk(f);
+        }
     }
 
     @Override
@@ -690,11 +703,110 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void installUpdate(final String url, final String version) {
+            if (url == null) { updateJs("error", 0, 0, "Missing update URL"); return; }
+            Uri u = Uri.parse(url);
+            String scheme = u.getScheme(), host = u.getHost();
+            if (!"https".equals(scheme) || host == null || !(host.equals("github.com") || host.endsWith(".githubusercontent.com"))) {
+                updateJs("error", 0, 0, "Update URL is not from GitHub");
+                return;
+            }
+            if (updateBusy) { updateJs("error", 0, 0, "An update is already downloading"); return; }
+            updateBusy = true;
+            String cleanVersion = version == null ? "new" : version.replaceAll("[^0-9A-Za-z._-]", "");
+            final String safeVersion = cleanVersion.isEmpty() ? "new" : cleanVersion;
+            try {
+                pool.execute(() -> downloadUpdate(url, safeVersion));
+            } catch (Exception e) {
+                updateBusy = false;
+                updateJs("error", 0, 0, "Could not start the update");
+            }
+        }
+
+        @JavascriptInterface
         public String platform() { return "android"; }
 
         @JavascriptInterface
         public void toast(String text) {
             runOnUiThread(() -> Toast.makeText(MainActivity.this, text == null ? "" : text, Toast.LENGTH_SHORT).show());
+        }
+    }
+
+    /* ---------------- App update from GitHub Releases ---------------- */
+    private void updateJs(String phase, long got, long total, String msg) {
+        js("window.__updateProgress && window.__updateProgress(" + jsQuote(phase) + "," + got + "," + total + "," + jsQuote(msg == null ? "" : msg) + ")");
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void installApk(final File file) {
+        runOnUiThread(() -> {
+            if (file == null || !file.isFile()) { updateJs("error", 0, 0, "The update file is missing"); return; }
+            if (!canInstallPackages()) {
+                pendingUpdate = file;
+                updateJs("permission", 0, 0, "");
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                } catch (Exception e) {
+                    updateJs("error", 0, 0, "Open Settings and allow 0vo to install apps");
+                }
+                return;
+            }
+            try {
+                Uri uri = UpdateProvider.uriFor(this, file);
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                updateJs("install", 0, 0, "");
+            } catch (Exception e) {
+                updateJs("error", 0, 0, "Could not open the Android installer");
+            }
+        });
+    }
+
+    private void downloadUpdate(final String url, final String version) {
+        HttpURLConnection conn = null;
+        File tmp = null;
+        try {
+            File dir = new File(getCacheDir(), "updates");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create the update folder");
+            String name = "ovo-update-" + version + ".apk";
+            File out = new File(dir, name);
+            tmp = new File(dir, name + ".part");
+            conn = open("GET", url, null, null, 60000);
+            conn.setRequestProperty("Accept", "application/octet-stream");
+            conn.setRequestProperty("User-Agent", "0vo-Android");
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IOException("Download failed (HTTP " + code + ")");
+            final long total = Math.max(0, conn.getContentLengthLong());
+            long got = 0, lastAt = 0;
+            updateJs("downloading", 0, total, "");
+            try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    fos.write(buf, 0, n);
+                    got += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastAt >= 200) { lastAt = now; updateJs("downloading", got, total, ""); }
+                }
+                fos.flush();
+            }
+            if (out.exists()) out.delete();
+            if (!tmp.renameTo(out)) throw new IOException("Could not save the update file");
+            tmp = null;
+            updateJs("downloading", got, total > 0 ? total : got, "");
+            installApk(out);
+        } catch (Exception e) {
+            if (tmp != null) { try { tmp.delete(); } catch (Exception ignored) { } }
+            String msg = e.getMessage();
+            updateJs("error", 0, 0, msg == null || msg.isEmpty() ? "Download failed" : msg);
+        } finally {
+            updateBusy = false;
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
         }
     }
 

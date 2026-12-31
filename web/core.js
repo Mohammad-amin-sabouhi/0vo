@@ -41,13 +41,20 @@ const B = (action, label = '', i = '', cls = '', title = label || i) => `<button
 const I = (action, i, title = i, cls = '') => B(action, '', i, 'icon ' + cls, title);
 const opt = (v, label, sel) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(label)}</option>`;
 
-const ACCENTS = { Mono: ['#18181b', '#f4f4f5'], Ocean: ['#1d5f9e', '#8cc4ff'], Forest: ['#1c6b4a', '#7fe0b4'], Amber: ['#9a5a10', '#ffce8a'], Violet: ['#5b48b8', '#c4b2ff'] };
+const ACCENTS = {
+  Mono: ['#18181b', '#f4f4f5'], Ocean: ['#1d5f9e', '#8cc4ff'], Forest: ['#1c6b4a', '#7fe0b4'], Amber: ['#9a5a10', '#ffce8a'],
+  Violet: ['#5b48b8', '#c4b2ff'], Rose: ['#be185d', '#ff9ecb'], Sky: ['#0369a1', '#7dd3fc'], Coral: ['#c2410c', '#ffb08a'], Plum: ['#7e22ce', '#d8b4fe'],
+};
+const TONES = ['Default', 'Aurora', 'Midnight', 'Sepia', 'Rose', 'Forest', 'AMOLED'];
+const BACKGROUNDS = ['Default', 'Glow', 'Aurora', 'Mesh', 'Dots', 'Grid', 'Image'];
 const DEFAULT_PREFS = {
-  theme: 'Light', accent: 'Mono', name: 'Ovo', color: '#ffffff', expression: 'idle', size: 84,
+  theme: 'Light', accent: 'Mono', tone: 'Default', background: 'Default', bgImage: false, glass: 72, blur: 22,
+  effectsGlow: true, effectsGradient: false, effectsMotion: true,
+  name: 'Ovo', color: '#ffffff', expression: 'idle', size: 84,
   animations: true, particles: true, idleAnimations: true, sleepWhenIdle: false, intensity: 80, showInHeader: true,
-  enterToSend: true, autoScroll: true, showReasoning: true, agentTools: true, timestamps: true,
+  enterToSend: true, autoScroll: true, showReasoning: true, agentTools: true, timestamps: true, useMemories: true,
   fontSize: 'Default', density: 'Comfortable', defaultProviderId: '', defaultModelId: '', systemPrompt: '',
-  modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true,
+  modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true, ui3: true,
 };
 const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], activity: [], recent: [] });
 
@@ -87,7 +94,7 @@ function logActivity(text) {
 
 let page = 'Chat';
 const ui = { q: '', filter: '', sort: 'Recent', grid: true };
-const App = { $, $$, main, dlg, input, dock, buddy, esc, uid, icon, B, I, opt, ACCENTS, paths, db, prefs, save, logActivity, blank, STORE, pages: {}, actions: {} };
+const App = { $, $$, main, dlg, input, dock, buddy, esc, uid, icon, B, I, opt, ACCENTS, TONES, BACKGROUNDS, paths, db, prefs, save, logActivity, blank, STORE, pages: {}, actions: {} };
 App.page = 'Chat';
 window.App = App;
 // db/prefs can be replaced on import or reset.
@@ -131,7 +138,7 @@ function setMood(m, ms = 0) {
   if (ms) moodTimer = setTimeout(() => { if (App.mood === m && !window.Call?.active) setMood('idle'); }, ms);
 }
 App.mood = 'idle';
-App.VERSION = '1.2.0';
+App.VERSION = '1.3.0';
 App.setMood = setMood;
 App.syncBuddies = syncBuddies;
 function paint() {
@@ -144,6 +151,14 @@ function paint() {
   document.body.classList.toggle('small', p.fontSize === 'Small');
   const a = ACCENTS[p.accent] || ACCENTS.Mono;
   document.documentElement.style.setProperty('--a', a[dark ? 1 : 0]);
+  document.body.dataset.tone = TONES.includes(p.tone) ? p.tone : 'Default';
+  document.body.dataset.bg = BACKGROUNDS.includes(p.background) ? p.background : 'Default';
+  document.body.classList.toggle('glow', p.effectsGlow !== false);
+  document.body.classList.toggle('grad', !!p.effectsGradient);
+  document.body.classList.toggle('bgmove', p.effectsMotion !== false);
+  const glass = Math.max(20, Math.min(100, Number(p.glass) || 72));
+  document.documentElement.style.setProperty('--glass-op', glass + '%');
+  document.documentElement.style.setProperty('--blur', Math.max(0, Math.min(40, Number(p.blur ?? 22))) + 'px');
   const meta = document.querySelector('meta[name=theme-color]'); if (meta) meta.setAttribute('content', dark ? '#121316' : '#ffffff');
   document.documentElement.style.setProperty('--buddy-size', (p.size || 60) + 'px');
   document.body.dataset.mood = App.mood || 'idle';
@@ -159,6 +174,42 @@ App.handleBack = () => {
   return false;
 };
 App.paint = paint;
+
+/* ---------- custom background image (stored in IndexedDB to keep localStorage small) ---------- */
+const MEDIA_DB = 'ovo-media', MEDIA_STORE = 'kv';
+function mediaOpen() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('No image storage'));
+    const req = indexedDB.open(MEDIA_DB, 1);
+    req.onupgradeneeded = () => { const d = req.result; if (!d.objectStoreNames.contains(MEDIA_STORE)) d.createObjectStore(MEDIA_STORE); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Storage error'));
+  });
+}
+async function mediaTx(mode, fn) {
+  const idb = await mediaOpen();
+  return new Promise((resolve, reject) => {
+    const tx = idb.transaction(MEDIA_STORE, mode); const req = fn(tx.objectStore(MEDIA_STORE));
+    tx.oncomplete = () => { const out = req && req.result; idb.close(); resolve(out); };
+    tx.onerror = () => { idb.close(); reject(tx.error || new Error('Storage error')); };
+  });
+}
+function applyBgImage(dataUrl) {
+  if (dataUrl) document.body.style.setProperty('--bg-image', `url("${dataUrl}")`);
+  else document.body.style.removeProperty('--bg-image');
+}
+async function setBgImage(dataUrl) {
+  applyBgImage(dataUrl || '');
+  prefs.bgImage = !!dataUrl;
+  if (dataUrl) prefs.background = 'Image';
+  try { await mediaTx('readwrite', s => dataUrl ? s.put(dataUrl, 'bg') : s.delete('bg')); } catch (e) {}
+  save();
+}
+async function loadBackground() {
+  if (!prefs.bgImage) { applyBgImage(''); return; }
+  try { const d = await mediaTx('readonly', s => s.get('bg')); if (d) applyBgImage(d); } catch (e) {}
+}
+App.setBgImage = setBgImage; App.loadBackground = loadBackground;
 
 /* ---------- navigation ---------- */
 const NAV = ['Chat', 'Library', 'Ideas', 'Goals', 'Tools'];
@@ -338,7 +389,7 @@ function openDrawer() {
   const p = prefs;
   const sel = App.modelSelection?.();
   const groups = [
-    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['library', 'Library', 'Library'], ['upcoming', 'Upcoming', 'Upcoming']]],
+    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['automation', 'Automation', 'bolt'], ['library', 'Library', 'Library'], ['upcoming', 'Upcoming', 'Upcoming'], ['tools', 'Tools', 'Tools']]],
     ['Setup', [['providers', 'Model Providers', 'key'], ['settings', 'Settings', 'Settings']]],
   ];
   const tiles = groups.map(([title, items]) => `<div class="dSection"><span>${title}</span></div><div class="dTiles">${items.map(([k, label, ic]) => `<button type="button" data-do="go:${k}" class="dTile${page === k ? ' on' : ''}"><span class="tileIcon">${icon(ic)}</span><span>${label}</span></button>`).join('')}</div>`).join('');
@@ -357,7 +408,7 @@ function openDrawer() {
     ${tiles}
     <div class="dFoot">
       <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
-      <small>0vo · v${App.VERSION || '1.2.0'}</small>
+      <small>0vo · v${App.VERSION || '1.3.0'}</small>
     </div>
   </div></div>`;
   clearTimeout(closeTimer); closeTimer = 0;
