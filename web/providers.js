@@ -56,7 +56,7 @@ function netStream(method, url, headers = {}, body = null, handlers = {}) {
         handlers.onHead?.(r.status, {});
         const full = await r.text();
         if (full) handlers.onChunk?.(full);
-        handlers.onClose?.({ status: r.status, body: full, error: '' });
+        handlers.onClose?.({ status: r.status, body: '', error: '' });
       } catch (e) {
         if (aborted) handlers.onClose?.({ status: 0, body: '', error: 'aborted' });
         else handlers.onError?.(e.message || 'Network request failed');

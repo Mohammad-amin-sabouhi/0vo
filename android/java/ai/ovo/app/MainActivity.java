@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private FrameLayout root;
     private ValueCallback<Uri[]> fileCallback;
+    private boolean lastKeyboard = false;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final Map<String, HttpURLConnection> active = new ConcurrentHashMap<>();
 
@@ -89,16 +90,30 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
         if (Build.VERSION.SDK_INT >= 30) {
+            // Draw edge to edge, but pad the root view so no page sits under the status bar,
+            // the navigation bar, a camera cutout or the keyboard.
             window.setDecorFitsSystemWindows(false);
-            web.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            final int safeTypes = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(safeTypes);
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                boolean keyboard = insets.isVisible(WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                if (keyboard != lastKeyboard) {
+                    lastKeyboard = keyboard;
+                    js("window.__ime && window.__ime(" + keyboard + ")");
+                }
                 return WindowInsets.CONSUMED;
             });
+            root.post(() -> root.requestApplyInsets());
+        } else {
+            // Older versions lay the window out between the system bars on their own.
+            root.setFitsSystemWindows(true);
         }
 
         WebSettings s = web.getSettings();

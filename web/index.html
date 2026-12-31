@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, interactive-widget=resizes-content">
 <meta name="theme-color" content="#ffffff">
 <title>0vo · Personal agent</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<div id="ambient" aria-hidden="true"></div>
 <header>
   <button class="icon" data-do="drawer" aria-label="Menu" id="menuBtn"></button>
   <div id="brand">
@@ -31,6 +32,7 @@
   </div>
   <nav aria-label="Main"></nav>
 </div>
+<button id="jumpDown" type="button" aria-label="Scroll to latest" data-do="chatBottom"></button>
 <input type="file" id="pick" multiple hidden>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
 <dialog></dialog>
@@ -45,7 +47,7 @@
 <script src="call.js"></script>
 <script>
 App.$('header>.icon').innerHTML=App.icon('Menu');App.$('#callBtn').innerHTML=App.icon('Call')+'<span>Call</span>';App.$('#attachBtn').innerHTML=App.icon('plus');
-App.paint();App.render();setTimeout(()=>App.runDailyAutomations&&App.runDailyAutomations(),900);
+App.$('#jumpDown').innerHTML=App.icon('down');App.paint();App.render();setTimeout(()=>App.runDailyAutomations&&App.runDailyAutomations(),900);
 </script>
 </body>
 </html>

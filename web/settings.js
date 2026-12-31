@@ -288,7 +288,7 @@ App.pages.settings = {
         ${B('clear', 'Erase all data', 'trash', 'full danger')}
       </div>
       <p class="mut">Backups include chats, workspace items and provider settings without API keys. API keys stay only in this app on this device.</p>
-      <p class="mut center" style="margin-top:18px">0vo · v1.0.0</p>
+      <p class="mut center" style="margin-top:18px">0vo · v1.1.0</p>
     </section>`;
     paint();
   },
@@ -327,14 +327,16 @@ App.pages.appearance = {
   render() {
     const p = prefs;
     const swatches = ['#ffffff', '#e5e7eb', '#111114', '#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
+    const moods = ['idle', 'happy', 'think', 'work', 'listen', 'speak', 'excited', 'wink', 'love', 'wow', 'sleep', 'sad', 'angry', 'dizzy'];
     main.innerHTML = `<section class="narrow">${head('Assistant Appearance', 'tools', B('go:tools', 'Done', 'check', 'primary'))}
-      <div class="center" style="margin:6px 0 14px"><agent-buddy style="width:112px;height:112px"></agent-buddy><h2 id="previewName" style="margin:6px 0 0">${esc(p.name || 'Ovo')}</h2></div>
+      <div class="avStage"><div class="avHero"><agent-buddy data-pinned mood="${esc(p.expression || 'idle')}"></agent-buddy></div><h2 id="previewName">${esc(p.name || 'Ovo')}</h2>
+        <div class="moodChips" role="group" aria-label="Preview mood">${moods.map(x => `<button type="button" data-avmood="${x}" class="${x === p.expression ? 'on' : ''}">${x}</button>`).join('')}</div></div>
       <div class="preferenceRows">
         <label><span>Name</span><input data-av="name" type="text" maxlength="24" value="${esc(p.name || 'Ovo')}" style="max-width:46%"></label>
-        <label><span>Expression</span><select data-av="expression">${['idle', 'happy', 'think', 'excited', 'wink', 'love', 'wow', 'sleep', 'sad', 'angry', 'dizzy'].map(x => opt(x, x, p.expression)).join('')}</select></label>
-        <label style="display:block"><span>Color</span><div class="colors" style="margin-top:9px">${swatches.map(c => `<button type="button" data-avcolor="${c}" aria-label="${c}" aria-pressed="${(p.color || '#ffffff').toLowerCase() === c}" style="background:${c}"></button>`).join('')}<input type="color" data-av="color" value="${esc(p.color || '#ffffff')}" style="width:34px;height:30px;padding:2px;border-radius:50%;background:none;box-shadow:0 0 0 1px var(--line)"></div></label>
-        <label><span>Header size <small>${p.size || 48} px</small></span><input data-av="size" type="range" min="36" max="70" value="${p.size || 48}"></label>
-        <label><span>Motion intensity <small>${p.intensity || 80}%</small></span><input data-av="intensity" type="range" min="0" max="100" value="${p.intensity || 80}"></label>
+        <label><span>Default mood</span><select data-av="expression">${moods.map(x => opt(x, x, p.expression)).join('')}</select></label>
+        <label style="display:block"><span>Color</span><div class="colors" style="margin-top:9px">${swatches.map(c => `<button type="button" data-avcolor="${c}" aria-label="${c}" aria-pressed="${(p.color || '#ffffff').toLowerCase() === c}" style="background:${c}"></button>`).join('')}<input type="color" data-av="color" value="${esc(p.color || '#ffffff')}"></div></label>
+        <label><span>Header size <small>${p.size || 60} px</small></span><input data-av="size" type="range" min="36" max="84" value="${p.size || 60}"></label>
+        <label><span>Motion intensity <small>${p.intensity ?? 80}%</small></span><input data-av="intensity" type="range" min="0" max="100" value="${p.intensity ?? 80}"></label>
       </div>
       <div class="preferenceRows">
         ${avSwitch('animations', 'Animations')}
@@ -361,15 +363,19 @@ function bindAppearance() {
     };
   });
   $$('[data-avcolor]').forEach(b => b.onclick = () => { prefs.color = b.dataset.avcolor; save(); paint(); $$('[data-avcolor]').forEach(x => x.setAttribute('aria-pressed', x.dataset.avcolor === prefs.color)); const ci = $('[data-av=color]'); if (ci) ci.value = prefs.color; });
+  $$('[data-avmood]').forEach(b => b.onclick = () => {
+    const bd = $('.avHero agent-buddy'); if (bd) bd.setAttribute('mood', b.dataset.avmood);
+    $$('[data-avmood]').forEach(x => x.classList.toggle('on', x === b));
+  });
 }
-App.actions.avReset = () => { Object.assign(prefs, { name: 'Ovo', color: '#ffffff', expression: 'idle', size: 48, intensity: 80, animations: true, idleAnimations: true, particles: true, sleepWhenIdle: false, showInHeader: true }); save(); App.pages.appearance.render(); toast('Appearance reset'); };
+App.actions.avReset = () => { Object.assign(prefs, { name: 'Ovo', color: '#ffffff', expression: 'idle', size: 60, intensity: 80, animations: true, idleAnimations: true, particles: true, sleepWhenIdle: false, showInHeader: true }); save(); App.pages.appearance.render(); toast('Appearance reset'); };
 
 /* ================= Profile, Help, About ================= */
 App.pages.profile = {
   render() {
     const sel = App.modelSelection?.();
     main.innerHTML = `<section class="narrow">${head('Profile', null)}
-      <div class="center" style="margin:6px 0 12px"><agent-buddy style="width:104px;height:104px"></agent-buddy><h2 style="margin:6px 0 2px">${esc(prefs.name || 'Ovo')}</h2><p class="mut">Personal agent on this device</p></div>
+      <div class="center" style="margin:6px 0 12px"><div class="avHero"><agent-buddy></agent-buddy></div><h2 style="margin:10px 0 2px">${esc(prefs.name || 'Ovo')}</h2><p class="mut">Personal agent on this device</p></div>
       <div class="settingsGroup">
         ${B('go:appearance', 'Assistant appearance', 'person', 'full')}
         ${B('go:providers', sel ? 'Model · ' + sel.model : 'Connect a model provider', 'key', 'full')}
@@ -393,7 +399,7 @@ App.pages.help = {
 };
 App.pages.about = {
   render() {
-    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version 1.0.0 · Built for Android</small></div></section>`;
+    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version 1.1.0 · Built for Android</small></div></section>`;
     paint();
   },
 };

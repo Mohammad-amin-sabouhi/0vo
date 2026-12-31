@@ -43,7 +43,7 @@ const opt = (v, label, sel) => `<option value="${esc(v)}" ${v === sel ? 'selecte
 
 const ACCENTS = { Mono: ['#18181b', '#f4f4f5'], Ocean: ['#1d5f9e', '#8cc4ff'], Forest: ['#1c6b4a', '#7fe0b4'], Amber: ['#9a5a10', '#ffce8a'], Violet: ['#5b48b8', '#c4b2ff'] };
 const DEFAULT_PREFS = {
-  theme: 'Light', accent: 'Mono', name: 'Ovo', color: '#ffffff', expression: 'idle', size: 48,
+  theme: 'Light', accent: 'Mono', name: 'Ovo', color: '#ffffff', expression: 'idle', size: 60,
   animations: true, particles: true, idleAnimations: true, sleepWhenIdle: false, intensity: 80, showInHeader: true,
   enterToSend: true, autoScroll: true, showReasoning: true, agentTools: true, timestamps: true,
   fontSize: 'Default', density: 'Comfortable', defaultProviderId: '', defaultModelId: '', systemPrompt: '',
@@ -98,6 +98,33 @@ function toast(t) {
 App.toast = toast;
 
 /* ---------- painting ---------- */
+function syncBuddies(rootEl = document) {
+  const p = prefs;
+  rootEl.querySelectorAll('agent-buddy').forEach(el => {
+    el.setAttribute('color', p.color || '#ffffff');
+    if (!el.hasAttribute('data-pinned')) {
+      el.setAttribute('mood', (el === buddy || el.hasAttribute('data-follow')) ? (App.mood || 'idle') : (p.expression || 'idle'));
+    }
+    el.dataset.motion = p.animations && p.idleAnimations ? (p.intensity ?? 80) / 100 : 0;
+    el.dataset.fx = p.particles ? 'on' : 'off';
+    el.dataset.sleep = p.sleepWhenIdle ? 'yes' : 'no';
+  });
+}
+let moodTimer = 0;
+function setMood(m, ms = 0) {
+  clearTimeout(moodTimer);
+  App.mood = m || 'idle';
+  document.body.dataset.mood = App.mood;
+  $$('agent-buddy').forEach(el => {
+    if (el.hasAttribute('data-pinned')) return;
+    if (el === buddy || el.hasAttribute('data-follow')) el.setAttribute('mood', App.mood);
+  });
+  if (ms) moodTimer = setTimeout(() => { if (App.mood === m && !window.Call?.active) setMood('idle'); }, ms);
+}
+App.mood = 'idle';
+App.VERSION = '1.1.0';
+App.setMood = setMood;
+App.syncBuddies = syncBuddies;
 function paint() {
   const p = prefs;
   const dark = p.theme === 'Dark' || (p.theme === 'System' && matchMedia('(prefers-color-scheme:dark)').matches);
@@ -109,21 +136,16 @@ function paint() {
   const a = ACCENTS[p.accent] || ACCENTS.Mono;
   document.documentElement.style.setProperty('--a', a[dark ? 1 : 0]);
   const meta = document.querySelector('meta[name=theme-color]'); if (meta) meta.setAttribute('content', dark ? '#121316' : '#ffffff');
-  $$('agent-buddy').forEach(el => {
-    el.setAttribute('color', p.color || '#ffffff');
-    el.setAttribute('mood', (el === buddy && App.active) || el.closest('.live') ? 'think' : (p.expression || 'idle'));
-    if (el === buddy) el.style.width = (p.size || 48) + 'px';
-    el.dataset.motion = p.animations && p.idleAnimations ? (p.intensity || 80) / 100 : 0;
-    el.dataset.fx = p.particles ? 'on' : 'off';
-    el.dataset.sleep = p.sleepWhenIdle ? 'yes' : 'no';
-  });
+  document.documentElement.style.setProperty('--buddy-size', (p.size || 60) + 'px');
+  document.body.dataset.mood = App.mood || 'idle';
+  syncBuddies();
   buddy.hidden = !p.showInHeader;
   const bn = $('#brandName'); if (bn) bn.textContent = p.name || '0vo';
   if (input) input.placeholder = 'Message ' + (p.name || '0vo') + '…';
   try { window.OvoNative?.setTheme?.(dark); } catch {}
 }
 App.handleBack = () => {
-  if (dlg.open) { if (window.Call?.active) window.Call.end(); else closeSheet(); return true; }
+  if (dlg.open) { if (window.Call?.active) window.Call.end(); else closeSheet(true); return true; }
   if ((App.page || 'Chat') !== 'Chat') { go('Chat'); return true; }
   return false;
 };
@@ -132,8 +154,20 @@ App.paint = paint;
 /* ---------- navigation ---------- */
 const NAV = ['Chat', 'Library', 'Ideas', 'Goals', 'Tools'];
 const SUBPAGES = ['providers', 'appearance', 'settings', 'projects', 'memories', 'automation', 'upcoming', 'activity', 'help', 'about', 'profile'];
+let navReady = false;
 function updateNav() {
-  $('nav').innerHTML = NAV.map(k => `<button title="${k}" aria-label="${k}" data-do="go:${k}" ${(page === k || (k === 'Tools' && SUBPAGES.includes(page))) ? 'aria-current="page"' : ''}><span>${icon(k)}</span>${k}</button>`).join('');
+  const nav = $('nav');
+  if (!navReady) {
+    nav.innerHTML = NAV.map(k => `<button title="${k}" aria-label="${k}" data-do="go:${k}"><span>${icon(k)}</span>${k}</button>`).join('') + '<i id="navPill" aria-hidden="true"></i>';
+    navReady = true;
+  }
+  const activeKey = SUBPAGES.includes(page) ? 'Tools' : page;
+  const idx = Math.max(0, NAV.indexOf(activeKey));
+  nav.querySelectorAll('button').forEach(b => {
+    if (b.dataset.do === 'go:' + activeKey) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  const pill = nav.querySelector('#navPill');
+  if (pill) pill.style.transform = `translateX(${idx * 100}%)`;
   dock.classList.toggle('no-compose', page !== 'Chat');
 }
 function go(p) {
@@ -144,24 +178,50 @@ function go(p) {
   page = p; App.page = p; ui.q = ''; ui.filter = ''; ui.sort = 'Recent';
   App.uiState = { q: '', filter: 'All', sort: 'Recent', grid: App.uiState?.grid !== false };
   render(); main.scrollTop = 0;
+  document.body.classList.remove('scrolled', 'showJump');
 }
 App.go = go;
+let renderedPage = '';
 function render() {
   page = App.page || 'Chat';
+  const changed = page !== renderedPage && renderedPage !== '';
+  renderedPage = page;
   document.body.dataset.page = page;
   paint(); updateNav();
   const pg = App.pages[page] || App.pages.Chat;
+  const canVT = changed && !dlg.open && prefs.animations && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (canVT) {
+    try { document.startViewTransition(() => { pg.render(); }); return; } catch (e) { /* fall through */ }
+  }
   pg.render();
 }
 App.render = render;
 App.actions.go = ([p]) => go(p || 'Chat');
 
 /* ---------- sheets ---------- */
-let sheetBefore = null;
-function openSheet(title, bodyHtml, opts = {}) {
-  if (!dlg.open) sheetBefore = document.activeElement;
+let sheetBefore = null, closeTimer = 0;
+function resetDlg() {
+  dlg.classList.remove('closing');
   dlg.oninput = null; dlg.onchange = null; dlg.onclick = null; dlg.oncancel = null;
-  dlg.innerHTML = `<div class="sheet ${opts.wide ? 'wide' : ''}"><div class="sheetHead"><h2>${esc(title)}</h2><button class="icon" type="button" data-do="close" aria-label="Close">${icon('close')}</button></div><div class="sheetBody">${bodyHtml}</div>${opts.foot ? `<div class="sheetFoot">${opts.foot}</div>` : ''}</div>`;
+}
+function finishClose(restoreFocus = true) {
+  clearTimeout(closeTimer); closeTimer = 0;
+  if (!dlg.open) { dlg.classList.remove('closing'); return; }
+  if (typeof App.sheetCleanup === 'function') { try { App.sheetCleanup(); } catch {} App.sheetCleanup = null; }
+  resetDlg();
+  try { dlg.close(); } catch (e) {}
+  dlg.innerHTML = '';
+  App.sheetOpen = false;
+  if (App.beforeSheetClose) { try { App.beforeSheetClose(); } catch {} }
+  if (restoreFocus) sheetBefore?.focus?.({ preventScroll: true });
+}
+function openSheet(title, bodyHtml, opts = {}) {
+  clearTimeout(closeTimer); closeTimer = 0;
+  if (dlg.open && dlg.classList.contains('closing')) finishClose(false);
+  if (!dlg.open) sheetBefore = document.activeElement;
+  resetDlg();
+  dlg.classList.add('sheetDlg');
+  dlg.innerHTML = `<div class="sheet ${opts.wide ? 'wide' : ''}"><div class="grab" aria-hidden="true"></div><div class="sheetHead"><h2>${esc(title)}</h2><button class="icon" type="button" data-do="close" aria-label="Close">${icon('close')}</button></div><div class="sheetBody">${bodyHtml}</div>${opts.foot ? `<div class="sheetFoot">${opts.foot}</div>` : ''}</div>`;
   dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
   dlg.oncancel = e => { e.preventDefault(); closeSheet(); };
   if (!dlg.open) dlg.showModal();
@@ -169,14 +229,13 @@ function openSheet(title, bodyHtml, opts = {}) {
   App.sheetOpen = true;
   opts.after?.(dlg);
 }
-function closeSheet() {
-  if (!dlg.open) return;
-  dlg.oninput = null; dlg.onchange = null; dlg.onclick = null; dlg.oncancel = null;
-  if (typeof App.sheetCleanup === 'function') { try { App.sheetCleanup(); } catch {} App.sheetCleanup = null; }
-  dlg.close(); dlg.innerHTML = '';
-  App.sheetOpen = false;
-  if (App.beforeSheetClose) { try { App.beforeSheetClose(); } catch {} }
-  sheetBefore?.focus?.({ preventScroll: true });
+function closeSheet(instant = false) {
+  if (!dlg.open || dlg.classList.contains('closing')) return;
+  dlg.onclick = null; dlg.oncancel = e => e.preventDefault();
+  const reduce = !prefs.animations || matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (instant || reduce) { finishClose(); return; }
+  dlg.classList.add('closing');
+  closeTimer = setTimeout(() => finishClose(), 175);
 }
 App.openSheet = openSheet; App.closeSheet = closeSheet;
 
@@ -221,35 +280,53 @@ document.addEventListener('keydown', e => {
 
 /* ---------- drawer ---------- */
 function chatRow(c) {
-  return `<div class="chatRow"><button type="button" data-do="chat:${c.id}" class="${c.id === db.currentChatId ? 'active' : ''}">${icon(c.pinned ? 'pin' : 'Chat')}<span>${esc(c.name || 'New chat')}</span></button><button type="button" class="icon" data-do="chatmenu:${c.id}" aria-label="Chat options">${icon('more')}</button></div>`;
+  const on = c.id === db.currentChatId;
+  const last = (c.messages || []).filter(m => m.role === 'user').slice(-1)[0];
+  const sub = [fmtRelative(c.updatedAt), last?.content ? String(last.content).replace(/\s+/g, ' ').slice(0, 30) : ''].filter(Boolean).join(' · ');
+  return `<div class="chatRow${on ? ' on' : ''}"><button type="button" data-do="chat:${c.id}" class="chatMain"><span class="chatAva">${icon(c.pinned ? 'pin' : 'Chat')}</span><span class="chatText"><b>${esc(c.name || 'New chat')}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button><button type="button" class="icon chatMore" data-do="chatmenu:${c.id}" aria-label="Chat options">${icon('more')}</button></div>`;
 }
 function drawerChats(q = '') {
   const rows = db.chats.filter(c => !c.archived && (!q || (c.name || '').toLowerCase().includes(q.toLowerCase()))).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (!rows.length) return `<small style="display:block;padding:8px 10px">${q ? 'No conversations match.' : 'No conversations yet.'}</small>`;
+  if (!rows.length) return `<div class="dEmpty">${icon(q ? 'search' : 'Chat')}<span>${q ? 'No conversations match.' : 'No conversations yet.'}</span></div>`;
   return rows.map(chatRow).join('');
 }
 function openDrawer() {
   const p = prefs;
-  const shortcuts = [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['library', 'Library', 'Library'], ['upcoming', 'Upcoming', 'Upcoming'], ['providers', 'Model Providers', 'key'], ['settings', 'Settings', 'Settings']];
-  const html = `<div class="drawer"><div class="drawerInner">
-    <div class="drawerTop"><agent-buddy></agent-buddy><div class="grow"><strong>${esc(p.name || '0vo')}</strong><small>Personal agent</small></div><button class="icon" type="button" data-do="close" aria-label="Close">${icon('close')}</button></div>
-    ${B('newchat', 'New chat', 'plus', 'primary full')}
-    <div class="row" style="gap:6px;margin-top:6px">${B('search', 'Search workspace', 'search', 'soft grow')}</div>
-    <h4>Conversations</h4>
-    <input id="findChat" placeholder="Search conversations" aria-label="Search conversations" autocomplete="off">
-    <div id="drawerChats">${drawerChats()}</div>
-    <h4>Workspace</h4>
-    ${shortcuts.map(([k, label, ic]) => B('go:' + k, label, ic, 'full ' + (page === k ? 'active' : ''))).join('')}
-    <h4>Appearance</h4>
-    <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
-    <small style="padding:8px 10px 0">0vo · v1.0.0</small>
+  const sel = App.modelSelection?.();
+  const groups = [
+    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['library', 'Library', 'Library'], ['upcoming', 'Upcoming', 'Upcoming']]],
+    ['Setup', [['providers', 'Model Providers', 'key'], ['settings', 'Settings', 'Settings']]],
+  ];
+  const tiles = groups.map(([title, items]) => `<div class="dSection"><span>${title}</span></div><div class="dTiles">${items.map(([k, label, ic]) => `<button type="button" data-do="go:${k}" class="dTile${page === k ? ' on' : ''}"><span class="tileIcon">${icon(ic)}</span><span>${label}</span></button>`).join('')}</div>`).join('');
+  const count = db.chats.filter(c => !c.archived).length;
+  const html = `<div class="drawer" role="dialog" aria-label="Menu"><div class="drawerInner">
+    <div class="dHead">
+      <div class="dAva"><agent-buddy data-follow></agent-buddy></div>
+      <div class="grow"><strong>${esc(p.name || '0vo')}</strong><small><i class="pulseDot"></i>${sel ? esc(sel.model) : 'No model connected'}</small></div>
+      <button class="icon dBtn" type="button" data-do="close" aria-label="Close">${icon('close')}</button>
+    </div>
+    <button class="newChat" type="button" data-do="newchat"><span class="ncPlus">${icon('plus')}</span><span>New chat</span>${icon('next')}</button>
+    <button class="dSearch" type="button" data-do="search">${icon('search')}<span>Search workspace</span></button>
+    <div class="dSection"><span>Conversations</span><em>${count}</em></div>
+    <div class="findWrap">${icon('search')}<input id="findChat" placeholder="Search conversations" aria-label="Search conversations" autocomplete="off"></div>
+    <div id="drawerChats" class="dChats">${drawerChats()}</div>
+    ${tiles}
+    <div class="dFoot">
+      <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
+      <small>0vo · v${App.VERSION || '1.1.0'}</small>
+    </div>
   </div></div>`;
+  clearTimeout(closeTimer); closeTimer = 0;
+  if (dlg.open && dlg.classList.contains('closing')) finishClose(false);
   if (!dlg.open) sheetBefore = document.activeElement;
-  dlg.oninput = null; dlg.onchange = null;
+  resetDlg();
+  dlg.classList.remove('sheetDlg');
   dlg.innerHTML = html;
   dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
   dlg.oncancel = e => { e.preventDefault(); closeSheet(); };
   if (!dlg.open) dlg.showModal();
+  App.sheetOpen = true;
+  syncBuddies(dlg);
   const fc = dlg.querySelector('#findChat');
   fc.oninput = () => { dlg.querySelector('#drawerChats').innerHTML = drawerChats(fc.value); };
 }

@@ -13,7 +13,7 @@ const Call = window.Call = {
     if (App.active) return toast('Stop the current response first');
     Object.assign(this, { active: true, busy: false, muted: false, listening: false, started: Date.now(), history: [], sel, partial: '', rec: null });
     const html = `<div class="callPanel">
-      <agent-buddy></agent-buddy>
+      <div class="callStage"><agent-buddy data-pinned mood="listen"></agent-buddy></div>
       <h2>${esc(prefs.name || 'Ovo')}</h2>
       <div id="callStatus" role="status">Connecting…</div>
       <div id="callDuration">00:00</div>
@@ -33,6 +33,7 @@ const Call = window.Call = {
     setTimeout(() => { if (this.active) this.listen(); }, 350);
   },
   setStatus(t) { const el = $('#callStatus'); if (el) el.textContent = t; },
+  setMood(m) { const b = dlg.querySelector('.callStage agent-buddy'); if (b) b.setAttribute('mood', m); },
   addBubble(role, text, pending = false) {
     const box = $('#callTranscript'); if (!box) return null;
     const el = document.createElement('div'); el.className = 'bubble ' + role; el.textContent = text;
@@ -43,7 +44,7 @@ const Call = window.Call = {
     if (!this.active || this.busy || this.muted) return;
     this.listening = true;
     this.setStatus('Listening…');
-    const buddyEl = dlg.querySelector('agent-buddy'); buddyEl?.setAttribute('mood', 'think'); paint();
+    this.setMood('listen');
     if (window.OvoNative?.startListening) {
       try { window.OvoNative.startListening(); } catch { this.setStatus('Microphone unavailable'); this.listening = false; }
       return;
@@ -84,12 +85,13 @@ const Call = window.Call = {
   async ask(text) {
     const sel = this.sel = this.sel || App.modelSelection();
     this.setStatus('Thinking…');
+    this.setMood('think');
     this.history.push({ role: 'user', content: text });
     this.addBubble('bot', '…');
     let answer = '';
     try {
       const system = `You are ${prefs.name || '0vo'}, a personal assistant on a live voice call. Reply in 1 to 3 short conversational sentences. Do not use Markdown, lists, headings or code unless the user explicitly asks. Today is ${new Date().toDateString()}.`;
-      const res = await streamChat(sel.provider, sel.model, this.history.slice(-12), { system, onDelta: t => { if (!answer) this.setStatus('Speaking…'); answer += t; this.updateBubble(answer); } });
+      const res = await streamChat(sel.provider, sel.model, this.history.slice(-12), { system, onDelta: t => { if (!answer) { this.setStatus('Speaking…'); this.setMood('speak'); } answer += t; this.updateBubble(answer); } });
       if (!answer.trim()) answer = (res.text || '').trim();
       if (!answer) answer = 'Sorry, I did not get an answer.';
       this.history.push({ role: 'assistant', content: answer });
@@ -100,13 +102,14 @@ const Call = window.Call = {
       this.history.pop();
       this.updateBubble('Sorry, I could not reach the model. ' + (e.message || 'Connection error'));
       this.setStatus('Connection error');
+      this.setMood('sad');
       this.busy = false;
       setTimeout(() => { if (this.active && !this.muted) this.listen(); }, 2200);
     }
   },
   speak(text) {
     const clean = String(text).replace(/```[\s\S]*?```/g, ' code block omitted ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[#*_`>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500);
-    const buddyEl = dlg.querySelector('agent-buddy'); buddyEl?.setAttribute('mood', 'happy');
+    this.setMood('speak');
     if (window.OvoNative?.speak) { try { window.OvoNative.speak(clean); return; } catch {} }
     if ('speechSynthesis' in window) {
       try {

@@ -42,10 +42,37 @@ const SHAPES = {
   love: both(heart), excited: both(star), wow: both(pill(42, 52)), think: [pill(26, 30), pill(27, 52)],
   angry: [lid(1, .8), lid(-1, .8)], sad: [lid(-1, .7), lid(1, .7)],
   sleep: both(pill(38, 9, -10)), dizzy: both(cross),
+  // Live states used while 0vo works.
+  wait: both(pill(28, 46)), work: both(pill(31, 40)), listen: both(pill(42, 56)),
+  speak: both(pill(38, 24, 16)), error: [lid(-1, .9), lid(1, .9)],
 };
 const FX = {
   love: ['♥', null, .28], excited: ['✦', '#ffc53d', .18], dizzy: ['✦', '#ffc53d', .14],
   sleep: ['z', 'currentColor', .8], think: ['•', 'currentColor', .35], sad: ['●', '#62bfff', .8],
+  wait: ['•', 'currentColor', .38], work: ['✧', null, .26], listen: ['•', 'currentColor', .22],
+  speak: ['♪', null, .5], error: ['!', '#e5484d', .55],
+};
+const PARTICLE = {
+  love:    { x: side => side * 220, y: -60 - Math.random() * 40, vx: side => side * 30, vy: -55, size: 30 },
+  excited: { x: side => side * 260, y: -40 - Math.random() * 90, vx: side => side * 60, vy: -30, size: 24 },
+  dizzy:   { x: side => side * 160, y: -115, vx: side => -side * 90, vy: side => side * 30, size: 22 },
+  sleep:   { x: () => 75, y: -75, vx: () => 22, vy: -32, size: 30 },
+  think:   { x: () => 70, y: -95, vx: () => 28, vy: -28, size: 34 },
+  sad:     { x: side => side < 0 ? 0 : 50, y: 15, vx: () => 0, vy: 30, size: 18 },
+  wait:    { x: side => side * 120, y: -100, vx: () => 0, vy: -20, size: 28 },
+  work:    { x: side => side * 190, y: -105, vx: side => side * 22, vy: 16, size: 22 },
+  listen:  { x: side => side * 205, y: -28 + Math.random() * 30, vx: side => side * 36, vy: -12, size: 26 },
+  speak:   { x: side => side * 170, y: -72, vx: side => side * 28, vy: -40, size: 26 },
+  error:   { x: () => 72, y: -70, vx: () => 6, vy: 24, size: 34 },
+};
+// Aura ring shown around the body for active moods. [dash, opacity, speed deg/s, color]
+const RING = {
+  think: { dash: '16 24', opacity: .42, speed: 70 },
+  wait: { dash: '4 18', opacity: .45, speed: 55 },
+  work: { dash: '5 15', opacity: .62, speed: -150 },
+  listen: { dash: 'none', opacity: .38, speed: 0, pulse: true },
+  speak: { dash: '2 12', opacity: .5, speed: 48 },
+  error: { dash: 'none', opacity: .5, speed: 0, color: '#e5484d', blink: true },
 };
 const REST = { yaw: .437, pitch: .437 };
 
@@ -55,22 +82,24 @@ class AgentBuddy extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' }).innerHTML = `
       <style>
-        :host { display:inline-block; width:320px; max-width:90vw; aspect-ratio:1; cursor:pointer; touch-action:manipulation; user-select:none; vertical-align:middle; -webkit-tap-highlight-color:transparent }
-        svg { width:100%; height:100%; overflow:visible; filter:drop-shadow(0 2px 6px rgba(20,20,30,.16)) }
+        :host { display:inline-block; width:220px; max-width:80vw; aspect-ratio:1; cursor:pointer; touch-action:manipulation; user-select:none; vertical-align:middle; -webkit-tap-highlight-color:transparent; contain:layout style }
+        svg { width:100%; height:100%; overflow:visible; filter:drop-shadow(0 4px 10px rgba(20,20,30,.14)) }
         #body { stroke:rgba(20,20,30,.10); stroke-width:1.5 }
+        #ring { opacity:0; transition:opacity .35s ease; pointer-events:none }
       </style>
       <svg viewBox="-150 -160 300 300">
         <clipPath id="c"><circle r="100"/></clipPath>
+        <circle id="ring" cx="0" cy="0" r="112" fill="none" stroke-width="3" stroke-linecap="round"/>
         <g id="all"><circle id="body" r="100"/><g clip-path="url(#c)"><path/><path/></g></g>
         <g id="fx" text-anchor="middle" font-weight="700"></g>
       </svg>`;
     const $ = s => this.shadowRoot.querySelector(s);
-    this.all = $('#all'); this.body = $('#body'); this.fx = $('#fx');
+    this.all = $('#all'); this.body = $('#body'); this.fx = $('#fx'); this.ring = $('#ring');
     this.eyes = [...this.shadowRoot.querySelectorAll('path')];
     this.cur = SHAPES.idle.map(s => s.map(p => [...p]));
     Object.assign(this, { yaw: REST.yaw, pitch: REST.pitch, vYaw: 0, vPitch: 0, jump: 0, vJump: 0,
       aim: { ...REST }, parts: [], clicks: [], spinAt: -9, flashUntil: 0, petUntil: 0,
-      blinkAt: 2, emitAt: 0, glanceAt: 0 });
+      blinkAt: 2, emitAt: 0, glanceAt: 0, moodPrev: 'idle', popAt: -9, shakeAt: -9 });
     this.addEventListener('pointerdown', () => this.poke());
     this.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.poke(); } });
     this.onMove = this.onMove.bind(this);
@@ -103,8 +132,8 @@ class AgentBuddy extends HTMLElement {
     this.eyes.forEach(e => e.setAttribute('fill', light < 70 ? '#f5f2ef' : '#171514'));
   }
   flash(mood, ms = 1400) {
-    if (this.dataset.motion === '0' || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
     this.flashMood = mood; this.flashUntil = now() + ms / 1000;
+    if (this.dataset.motion === '0' || matchMedia('(prefers-reduced-motion:reduce)').matches) { this.cur = SHAPES[mood].map(s => s.map(p => [...p])); }
   }
   poke() {
     const t = now();
@@ -117,6 +146,7 @@ class AgentBuddy extends HTMLElement {
   onMove(e) {
     if (this.visible === false || this.dataset.motion === '0') return;
     const t = now(), r = this.getBoundingClientRect();
+    if (!r.width) return;
     const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height * .53);
     if (t - this.lastMove > 20 && (this.getAttribute('mood') || 'idle') === 'idle') this.flash('wow', 900);
     this.lastMove = t;
@@ -131,8 +161,14 @@ class AgentBuddy extends HTMLElement {
     const mood = t < this.flashUntil ? this.flashMood
       : base !== 'idle' ? base
       : this.dataset.sleep === 'yes' && idle > 20 ? 'sleep' : t < this.petUntil ? 'happy' : 'idle';
+    const shape = SHAPES[mood] || SHAPES.idle;
     if (frozen && this.staticMood === mood) return;
     this.staticMood = frozen ? mood : null;
+    if (mood !== this.moodPrev) {
+      if (['happy', 'excited', 'love', 'wink'].includes(mood)) this.popAt = t;
+      if (['sad', 'error', 'angry'].includes(mood)) this.shakeAt = t;
+      this.moodPrev = mood;
+    }
     let { yaw, pitch } = this.aim;
     if (idle > 4) {
       if (t > this.glanceAt) {
@@ -142,6 +178,11 @@ class AgentBuddy extends HTMLElement {
       ({ yaw, pitch } = this.glance);
     }
     if (mood === 'think') { yaw = .4 + .2 * Math.sin(t * 1.6); pitch = .5; }
+    if (mood === 'wait') { yaw = .42 * Math.sin(t * 1.3); pitch = .42; }
+    if (mood === 'work') { yaw = .26 * Math.sin(t * 2.4); pitch = .34; }
+    if (mood === 'listen') { yaw = .15 * Math.sin(t * 2.7); pitch = .16; }
+    if (mood === 'speak') { yaw = .22 * Math.sin(t * 1.9); pitch = .28; }
+    if (mood === 'error') { yaw = .45 * Math.sin(t * 1.5); pitch = -.25; }
     if (mood === 'sleep') { yaw = .1; pitch = -.25; }
     if (mood === 'sad') pitch = -.3;
     if (mood === 'dizzy') { yaw = .4 * Math.cos(t * 9); pitch = .4 * Math.sin(t * 9); }
@@ -151,11 +192,19 @@ class AgentBuddy extends HTMLElement {
     this.vYaw += (yaw - this.yaw) * 150 * dt; this.vYaw *= Math.exp(-16 * dt); this.yaw += this.vYaw * dt;
     this.vPitch += (pitch - this.pitch) * 150 * dt; this.vPitch *= Math.exp(-16 * dt); this.pitch += this.vPitch * dt;
     this.vJump += -this.jump * 220 * dt; this.vJump *= Math.exp(-7 * dt); this.jump += this.vJump * dt;
-    const stretch = clamp(Math.abs(this.vJump) * .00035, 0, .14) + Math.sin(t * (mood === 'sleep' ? 1.3 : 2.4)) * .012;
+    // Motion extras per mood: springy pop on happy moods, a quick shake on error, a soft bob while working.
+    const sincePop = t - this.popAt, sinceShake = t - this.shakeAt;
+    const pop = !frozen && sincePop < .7 ? 1 + .13 * Math.exp(-sincePop * 6) * Math.sin(sincePop * 20) : 1;
+    const sh = !frozen && sinceShake < .55 ? Math.sin(sinceShake * 55) * 3.2 * (1 - sinceShake / .55) : 0;
+    const busy = mood === 'work' || mood === 'think' || mood === 'wait';
+    const bob = frozen ? 0 : busy ? Math.sin(t * (mood === 'work' ? 3.4 : 2)) * (mood === 'work' ? 2.6 : 1.4) : 0;
+    const breath = 1 + (frozen ? 0 : busy ? .028 * Math.sin(t * 2.6) : Math.sin(t * 2.4) * .012);
+    const stretch = clamp(Math.abs(this.vJump) * .00035, 0, .14) + (breath - 1);
     const shake = mood === 'angry' ? Math.sin(t * 50) * 2.5 : 0;
-    this.all.setAttribute('transform', `translate(${this.yaw * 14 + shake} ${-this.pitch * 12 + this.jump}) translate(0 100) scale(${1 - stretch * .7} ${1 + stretch}) translate(0 -100)`);
+    this.all.setAttribute('transform', `translate(${(this.yaw * 14 + shake + sh).toFixed(2)} ${(-this.pitch * 12 + this.jump + bob).toFixed(2)}) translate(0 100) scale(${((1 - stretch * .7) * pop).toFixed(4)} ${((1 + stretch) * pop).toFixed(4)}) translate(0 -100)`);
+    this.ringMood(mood, t, frozen);
     let blink = 1;
-    if (['idle', 'think', 'angry', 'sad', 'wow'].includes(mood) && t > this.blinkAt) {
+    if (['idle', 'think', 'wait', 'work', 'angry', 'sad', 'wow', 'error'].includes(mood) && t > this.blinkAt) {
       const k = (t - this.blinkAt) / .16;
       if (k >= 1) this.blinkAt = t + 1.5 + Math.random() * 4;
       else blink = Math.max(.08, Math.abs(1 - 2 * k));
@@ -175,8 +224,8 @@ class AgentBuddy extends HTMLElement {
       const u = rot([Math.cos(lon), 0, -Math.sin(lon)]);
       const v = rot([0, 1, 0]);
       const d = this.cur[i].map((pt, n) => {
-        pt[0] = lerp(pt[0], SHAPES[mood][i][n][0], morph);
-        pt[1] = lerp(pt[1], SHAPES[mood][i][n][1], morph);
+        pt[0] = lerp(pt[0], shape[i][n][0], morph);
+        pt[1] = lerp(pt[1], shape[i][n][1], morph);
         return pt[0].toFixed(2) + ',' + pt[1].toFixed(2);
       });
       el.setAttribute('d', 'M' + d.join('L') + 'Z');
@@ -187,26 +236,35 @@ class AgentBuddy extends HTMLElement {
     else if (this.parts.length) { this.parts = []; this.fx.replaceChildren(); }
     if (!frozen) this.raf = requestAnimationFrame(this.tick);
   }
+  ringMood(mood, t, frozen) {
+    const cfg = frozen ? null : RING[mood];
+    if (!cfg) { if (this.ringOn) { this.ringOn = false; this.ring.style.opacity = 0; } return; }
+    this.ringOn = true;
+    this.ring.setAttribute('stroke', cfg.color || 'var(--a, #7a7a88)');
+    this.ring.setAttribute('stroke-dasharray', cfg.dash);
+    this.ring.setAttribute('r', cfg.pulse ? (108 + 5 * Math.sin(t * 3.2)).toFixed(2) : 110);
+    const blink = cfg.blink ? .55 + .4 * Math.sin(t * 11) : 1;
+    this.ring.style.opacity = (cfg.opacity * blink).toFixed(2);
+    if (cfg.speed) this.ring.setAttribute('transform', `rotate(${(cfg.speed * t % 360).toFixed(1)})`);
+    else this.ring.removeAttribute('transform');
+  }
   particles(mood, t, dt) {
     const f = FX[mood];
     if (f && t > this.emitAt && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       this.emitAt = t + f[2];
-      const side = Math.random() - .5;
-      const q = {
-        love:    { x: side * 220, y: -60 - Math.random() * 40, vx: side * 30, vy: -55, size: 30 },
-        excited: { x: side * 260, y: -40 - Math.random() * 90, vx: side * 60, vy: -30, size: 24 },
-        dizzy:   { x: side * 160, y: -115, vx: -side * 90, vy: side * 30, size: 22 },
-        sleep:   { x: 75, y: -75, vx: 22, vy: -32, size: 30 },
-        think:   { x: 70, y: -95, vx: 28, vy: -28, size: 34 },
-        sad:     { x: side < 0 ? 0 : 50, y: 15, vx: 0, vy: 30, size: 18 },
-      }[mood];
-      q.el = document.createElementNS(NS, 'text');
-      q.el.textContent = f[0];
-      q.el.setAttribute('fill', f[1] || this.body.getAttribute('fill'));
-      q.el.setAttribute('font-size', q.size);
-      q.age = 0;
-      this.fx.append(q.el);
-      this.parts.push(q);
+      const side = Math.random() - .5, g = PARTICLE[mood];
+      if (g) {
+        const q = {
+          x: g.x(side), y: g.y, vx: g.vx(side), vy: typeof g.vy === 'function' ? g.vy(side) : g.vy, size: g.size,
+        };
+        q.el = document.createElementNS(NS, 'text');
+        q.el.textContent = f[0];
+        q.el.setAttribute('fill', f[1] || this.body.getAttribute('fill'));
+        q.el.setAttribute('font-size', q.size);
+        q.age = 0;
+        this.fx.append(q.el);
+        this.parts.push(q);
+      }
     }
     this.parts = this.parts.filter(q => {
       q.age += dt; q.x += q.vx * dt; q.y += q.vy * dt;

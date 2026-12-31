@@ -16,9 +16,19 @@ It has one place for providers, API keys and models, real streaming chat, agent 
 - **Voice call** — real speech recognition, streaming reply and text-to-speech using the phone's system services.
 - **Workspace** — Library, Ideas, Goals with steps, Projects (instructions shared with a linked chat), Memories (added to the system prompt), Automations (run a saved prompt as a new chat; optional daily run on open), Upcoming, Recent Activity and Search.
 - **Settings** — Light / Dark / System theme, monochrome (white) accent by default, other accents, text size, density, chat options, custom system prompt, export/import backup and erase.
-- **Assistant Appearance** — customize the mascot (white by default): color, expression, size, motion, particles and header visibility.
+- **Assistant Appearance** — customize the mascot (white by default): color, default mood, size, motion intensity, particles and header visibility. Try every mood live before you pick one.
 
 There is no demo content, no simulated replies and no placeholder data. A fresh install starts with an empty workspace until you connect a provider.
+
+## Interface (version 1.1)
+
+- **Assistant moods:** the mascot reacts to real state: `think` while planning, `work` while a tool runs, `speak` while text streams, `listen` and `speak` on voice calls, `sad` with a soft shake on errors, and a springy pop when an answer is ready. A subtle halo behind the header follows the same mood.
+- **Safe area:** the native shell pads the whole page for the status bar, camera cutout, navigation bar and keyboard, so nothing sits under system bars.
+- **Keyboard:** the page shrinks above the keyboard, the bottom bar hides while typing, and the composer and open sheets stay visible.
+- **Smooth chat:** answers are updated in place and appended without rebuilding the thread. The thread follows new text only when you are at the bottom; a "jump to latest" button appears when you scroll up.
+- **Bottom sheets:** dialogs slide up as rounded bottom sheets on phones and float on wide screens. The drawer has a profile header, quick tiles, conversation previews and a theme switch.
+- **Navigation:** the bottom bar has a sliding indicator, and page changes cross-fade with the View Transition API where available.
+- **Error card:** failed requests show a clean message with a **Try again** button instead of raw provider output.
 
 ## Project layout
 
@@ -26,7 +36,7 @@ There is no demo content, no simulated replies and no placeholder data. A fresh 
 web/                    Web UI bundled into the APK as assets
   index.html            App shell
   app.css               Design system and layout
-  buddy.js              Morphing assistant mascot (custom element)
+  buddy.js              Morphing assistant mascot (custom element, moods and aura ring)
   markdown.js           Safe Markdown renderer
   providers.js          Network bridge, provider presets and streaming clients + agent tools
   core.js               State, persistence, navigation, sheets, drawer
@@ -36,11 +46,12 @@ web/                    Web UI bundled into the APK as assets
   call.js               Voice call
 android/                Native Android shell (Java, no third-party dependencies)
   AndroidManifest.xml
-  java/ai/ovo/app/MainActivity.java   WebView, HTTP bridge, file picker, speech, TTS, downloads
+  java/ai/ovo/app/MainActivity.java   WebView, edge-to-edge insets, HTTP bridge, file picker, speech, TTS, downloads
   res/                  Theme, adaptive icon
   ovo-release.keystore  Signing key (store/key password: android)
 tools/build-apk.sh      Build script (aapt2 + javac + d8 + zipalign + apksigner)
-dist/0vo-1.0.0.apk      Built APK (signed)
+dist/0vo-1.1.0.apk      Built APK (signed)
+docs/screenshots/       UI screenshots
 ```
 
 ## Build the APK
@@ -53,7 +64,7 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 bash tools/build-apk.sh
 ```
 
-The script compiles resources with `aapt2`, compiles Java, dexes with `d8`, adds `classes.dex`, aligns, signs and verifies the APK at `dist/0vo-1.0.0.apk`.
+The script compiles resources with `aapt2`, compiles Java, dexes with `d8`, adds `classes.dex`, aligns, signs and verifies the APK at `dist/0vo-1.1.0.apk`.
 
 ## Run the UI in a browser (development)
 

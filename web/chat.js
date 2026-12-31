@@ -114,15 +114,25 @@ App.chat.updateComposer = updateComposer;
 function resizeInput() {
   input.style.height = 'auto';
   input.style.height = Math.min(Math.floor(window.innerHeight * 0.26), 144, Math.max(36, input.scrollHeight)) + 'px';
+  // Growing the message box shrinks the thread; keep the latest message in view.
+  if (stick && App.page === 'Chat' && prefs.autoScroll) requestAnimationFrame(() => scrollBottom(true));
 }
 input.addEventListener('input', () => { updateComposer(); });
 input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && prefs.enterToSend && window.innerWidth > 600) { e.preventDefault(); App.chat.sendButton(); }
 });
-input.addEventListener('focus', () => setTimeout(() => { document.body.classList.toggle('typing', window.innerHeight - (window.visualViewport?.height || window.innerHeight) > 120); scrollBottom(true); }, 120));
-input.addEventListener('blur', () => document.body.classList.remove('typing'));
+function setTyping(on) {
+  if (document.body.classList.contains('typing') === on) return;
+  document.body.classList.toggle('typing', on);
+  requestAnimationFrame(() => { if (prefs.autoScroll && stick) scrollBottom(true); });
+}
+// The Android shell shrinks the WebView for the keyboard and reports it here.
+window.__ime = function (open) { setTyping(!!open); };
+input.addEventListener('focus', () => setTimeout(() => { if (!window.OvoNative) setTyping(window.innerHeight - (window.visualViewport?.height || window.innerHeight) > 120); }, 150));
+input.addEventListener('blur', () => setTimeout(() => { if (!window.OvoNative) setTyping(false); }, 80));
 if (window.visualViewport) window.visualViewport.addEventListener('resize', () => {
-  document.body.classList.toggle('typing', !!document.activeElement?.matches?.('#input') && window.innerHeight - window.visualViewport.height > 120);
+  if (window.OvoNative) return;
+  if (document.activeElement?.matches?.('#input') || dlg.open) setTyping(window.innerHeight - window.visualViewport.height > 120);
 });
 
 App.chat.sendButton = () => {
@@ -182,18 +192,28 @@ App.actions.usemodel = ([enc]) => {
 /* ---------- thread rendering ---------- */
 function fullText(m) { return m.content || ''; }
 function thinkingHTML(m, streaming) {
+  if (!prefs.showReasoning) return '';
   const steps = m.steps || [];
   if (!steps.length && !m.reasoning) return '';
   const phase = m.streamPhase;
-  const running = streaming && phase !== 'writing';
+  const streamingNow = streaming && !!m.streaming;
   const cur = steps.find(s => s.status === 'running');
-  const summary = streaming
+  const label = streamingNow
     ? (phase === 'writing' ? 'Writing answer' : (cur?.label || 'Thinking…'))
-    : (steps.some(s => s.tool) ? `Agent activity · ${steps.length} step${steps.length > 1 ? 's' : ''}` : 'Thought process');
-  const iconName = streaming ? 'time' : 'check';
-  const cls = streaming ? 'live' : 'good';
-  const stepHTML = steps.map(s => `<div class="step ${s.status === 'done' ? 'good' : s.status === 'error' ? 'err' : ''}">${icon(s.status === 'running' ? 'time' : s.status === 'error' ? 'close' : 'check')}<span>${esc(s.label)}${s.ms != null ? ` <small>· ${s.ms} ms</small>` : ''}${s.detail ? `<br><small class="mut">${esc(String(s.detail).slice(0, 220))}</small>` : ''}</span></div>`).join('');
-  return `<details class="thinking" ${streaming || m.openThinking ? 'open' : ''}><summary class="${cls}">${streaming ? '<span class="spinner"></span>' : icon(iconName, true)}<span>${esc(summary)}</span>${icon('down')}</summary><div class="steps">${stepHTML}${m.reasoning ? `<div class="reasoningText">${esc(m.reasoning)}</div>` : ''}</div></details>`;
+    : (steps.some(s => s.tool) ? `Agent activity · ${steps.length} step${steps.length > 1 ? 's' : ''}` : (m.reasoning && !steps.some(s => s.label) ? 'Reasoning' : 'Thought process'));
+  const sub = streamingNow ? (phase === 'writing' ? 'Streaming the reply' : 'Working on it') : '';
+  const lead = streamingNow
+    ? '<agent-buddy class="liveBuddy" data-follow></agent-buddy>'
+    : `<span class="thinkIcon">${icon('check', true)}</span>`;
+  const stepHTML = steps.map(s => `<div class="step ${s.status === 'done' ? 'good' : s.status === 'error' ? 'err' : ''}"><span class="stepDot">${s.status === 'running' ? '<span class="spinner"></span>' : icon(s.status === 'error' ? 'close' : 'check')}</span><span><b>${esc(s.label)}</b>${s.ms != null ? ` <small>· ${s.ms} ms</small>` : ''}${s.detail ? `<br><small class="mut">${esc(String(s.detail).slice(0, 220))}</small>` : ''}</span></div>`).join('');
+  const reason = m.reasoning ? `<div class="reason"><div class="reasonHead">${icon('Memories')}<span>Reasoning</span></div><div class="reasoningText">${esc(m.reasoning)}</div></div>` : '';
+  return `<details class="thinking ${streamingNow ? 'isLive' : ''}" ${streamingNow || m.openThinking ? 'open' : ''}><summary>${lead}<span class="thinkText"><b>${esc(label)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>${icon('down')}</summary><div class="thinkSteps">${stepHTML}${reason}</div></details>`;
+}
+function skeletonHTML() { return '<div class="answerSkeleton" aria-hidden="true"><i></i><i></i><i></i></div>'; }
+function proseHTML(m) {
+  const streaming = !!m.streaming, text = m.content || '';
+  if (!text && streaming && m.streamPhase !== 'writing') return skeletonHTML();
+  return MD.render(text) + (streaming && m.streamPhase === 'writing' && text ? '<span class="streamCursor"></span>' : '');
 }
 function messageHTML(m, i) {
   if (m.role === 'user') {
@@ -202,34 +222,47 @@ function messageHTML(m, i) {
     return `<div class="me" dir="auto">${esc(m.content || '')}${files ? `<div>${files}</div>` : ''}${imgs}</div>`;
   }
   const streaming = !!m.streaming;
-  const actions = streaming ? '' : `<div class="actions">${I('copy:' + i, 'copy', 'Copy response')}${I('regen:' + i, 'retry', 'Regenerate')}${I('share:' + i, 'share', 'Share response')}${I('savemsg:' + i, m.savedId ? 'save' : 'save', 'Save to Library', m.savedId ? 'filled active' : '')}</div>`;
+  const actions = streaming ? '' : `<div class="actions">${m.error ? `<button type="button" class="retryBtn" data-do="regen:${i}">${icon('retry')}Try again</button>` : ''}${I('copy:' + i, 'copy', 'Copy response')}${I('regen:' + i, 'retry', 'Regenerate')}${I('share:' + i, 'share', 'Share response')}${I('savemsg:' + i, 'save', 'Save to Library', m.savedId ? 'filled active' : '')}</div>`;
   const meta = (!streaming && (m.model || m.stopped)) ? `<div class="meta">${m.model ? `<span>${esc(m.provider || '')}${m.provider ? ' · ' : ''}${esc(m.model)}</span>` : ''}${m.stopped ? '<span>· stopped</span>' : ''}${m.ts ? `<span>· ${fmtTime(m.ts)}</span>` : ''}</div>` : '';
-  return `<div class="answer ${m.error ? 'error' : ''}" data-msg="${i}"><div data-slot="thinking">${thinkingHTML(m, streaming)}</div><div class="prose" data-slot="prose">${MD.render(m.content || '')}${streaming && m.streamPhase === 'writing' ? '<span class="streamCursor"></span>' : ''}</div>${meta}${actions}</div>`;
+  const think = thinkingHTML(m, streaming);
+  return `<div class="answer ${m.error ? 'error' : ''}" data-msg="${i}"><div data-slot="thinking">${think}</div><div class="prose" data-slot="prose">${proseHTML(m)}</div>${meta}${actions}</div>`;
 }
 function welcomeHTML(sel) {
   if (!sel) {
-    return `<div class="welcome"><agent-buddy></agent-buddy><h2>Welcome to ${esc(prefs.name || '0vo')}</h2><p>Connect a model provider and API key to start a real conversation.</p><button class="primary" type="button" data-do="go:providers" style="border-radius:24px;padding:10px 20px;display:inline-flex">${icon('key')}Set up Model Providers</button></div>`;
+    return `<div class="welcome"><div class="hero"><agent-buddy></agent-buddy></div><h2>Welcome to ${esc(prefs.name || '0vo')}</h2><p>Connect a model provider and API key to start a real conversation.</p><div class="welcomeCard"><div class="wcRow"><span class="wcNum">1</span><span><b>Add a provider</b><small>OpenAI, Anthropic, Gemini, OpenRouter and more.</small></span></div><div class="wcRow"><span class="wcNum">2</span><span><b>Paste your API key</b><small>Test the connection and fetch real models.</small></span></div><div class="wcRow"><span class="wcNum">3</span><span><b>Start chatting</b><small>Images, files, web search and voice.</small></span></div></div><button class="primary heroBtn" type="button" data-do="go:providers">${icon('key')}Set up Model Providers</button></div>`;
   }
-  const suggestions = ['Search the web for today\'s technology news', 'Explain how you can help me with my work', 'Help me plan my week'];
-  return `<div class="welcome"><agent-buddy></agent-buddy><h2>What's on your mind?</h2><p>Connected to <b>${esc(sel.provider.name)}</b> · ${esc(sel.model)}${prefs.agentTools && sel.provider.kind !== 'gemini' ? ' · Agent tools on' : ''}</p><div class="suggestions">${suggestions.map(s => `<button type="button" data-do="chatSuggest:${encodeURIComponent(s)}">${esc(s)}</button>`).join('')}</div></div>`;
+  const suggestions = [
+    { ic: 'web', t: "Search today's technology news" },
+    { ic: 'Memories', t: 'Explain how you can help me with my work' },
+    { ic: 'Upcoming', t: 'Help me plan my week' },
+  ];
+  return `<div class="welcome"><div class="hero"><agent-buddy></agent-buddy></div><h2>What's on your mind?</h2><p class="connPill"><span class="signal good"></span>${esc(sel.provider.name)} · ${esc(sel.model)}${prefs.agentTools && sel.provider.kind !== 'gemini' ? ' · Tools on' : ''}</p><div class="suggestions">${suggestions.map(s => `<button type="button" data-do="chatSuggest:${encodeURIComponent(s.t)}"><span class="sIcon">${icon(s.ic)}</span><span class="sText">${esc(s.t)}</span>${icon('next')}</button>`).join('')}</div></div>`;
 }
 let stick = true;
+function nearBottom() { return main.scrollHeight - main.scrollTop - main.clientHeight < 110; }
 function scrollBottom(force) {
   if (!force && !(prefs.autoScroll && stick)) return;
   main.scrollTop = main.scrollHeight;
 }
-main.addEventListener('scroll', () => {
-  if (App.active) stick = main.scrollHeight - main.scrollTop - main.clientHeight < 90;
-});
 App.scrollBottom = scrollBottom;
+main.addEventListener('scroll', () => {
+  const near = nearBottom();
+  if (App.page === 'Chat') stick = near;
+  document.body.classList.toggle('scrolled', main.scrollTop > 16);
+  const away = App.page === 'Chat' && !near && (main.scrollHeight - main.scrollTop - main.clientHeight > 170);
+  document.body.classList.toggle('showJump', away);
+}, { passive: true });
+App.actions.chatBottom = () => { stick = true; document.body.classList.remove('showJump'); main.scrollTo({ top: main.scrollHeight, behavior: 'smooth' }); };
 
 function renderThread() {
   const c = currentChat();
   const sel = modelSelection();
   const stamp = c.messages.length ? `${fmtDate(c.createdAt || Date.now())}${prefs.timestamps ? ' · ' + fmtTime(c.updatedAt || Date.now()) : ''}` : '';
-  main.innerHTML = `<div id="thread">${stamp ? `<time>${esc(stamp)}</time>` : ''}${c.messages.length ? c.messages.map((m, i) => messageHTML(m, i)).join('') : welcomeHTML(sel)}<div id="running"></div></div>`;
+  main.innerHTML = `<div id="thread" data-chat="${esc(c.id)}">${stamp ? `<time>${esc(stamp)}</time>` : ''}${c.messages.length ? c.messages.map((m, i) => messageHTML(m, i)).join('') : welcomeHTML(sel)}<div id="running"></div></div>`;
+  main.scrollTop = 0;
   paint(); updateComposer();
   stick = true;
+  document.body.classList.remove('showJump');
   if (App.active && App.active.chatId === c.id) drawActive();
   scrollBottom(true);
 }
@@ -279,7 +312,18 @@ async function send(text, att = []) {
   c.messages.push(assistant);
   App.db.currentChatId = c.id;
   save(); logActivity('Sent message · ' + c.name);
-  render();
+  // Append to the visible thread instead of rebuilding it, so the page never jumps.
+  const thread = $('#thread');
+  const canAppend = App.page === 'Chat' && thread && thread.dataset.chat === c.id && !(App.active && App.active.chatId !== c.id);
+  if (canAppend) {
+    thread.querySelector('.welcome')?.remove();
+    const html = messageHTML(userMsg, c.messages.length - 2) + messageHTML(assistant, c.messages.length - 1);
+    const runner = thread.querySelector('#running');
+    if (runner) runner.insertAdjacentHTML('beforebegin', html); else thread.insertAdjacentHTML('beforeend', html);
+    paint(); updateComposer(); stick = true; scrollBottom(true);
+  } else {
+    render();
+  }
   runGeneration(c, assistant, sel);
 }
 App.chat.send = send;
@@ -296,31 +340,59 @@ let raf = 0;
 function scheduleDraw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; drawActive(); }); }
 function drawActive() {
   const a = App.active; if (!a) return;
-  const c = App.db.chats.find(x => x.id === a.chatId); if (!c) return;
   const el = main.querySelector(`.answer[data-msg="${a.msgIndex}"]`); if (!el) return;
   const m = a.msg;
   const slot = el.querySelector('[data-slot=thinking]');
   if (slot) {
-    const open = slot.querySelector('details')?.open;
-    slot.innerHTML = thinkingHTML(m, !!m.streaming);
-    if (open && slot.querySelector('details')) slot.querySelector('details').open = true;
+    const html = thinkingHTML(m, !!m.streaming);
+    if (slot.dataset.sig !== html) {
+      const prev = slot.querySelector('details');
+      const wasOpen = prev ? prev.open : false;
+      slot.dataset.sig = html;
+      slot.innerHTML = html;
+      const d = slot.querySelector('details');
+      if (d) {
+        if (m.streaming) {
+          if (m.streamPhase !== 'writing') d.open = true;
+          else { d.open = wasOpen && !!m._writingShown; m._writingShown = true; }
+        } else d.open = wasOpen || !!m.openThinking;
+      }
+      App.syncBuddies?.(slot);
+    }
   }
   const prose = el.querySelector('[data-slot=prose]');
-  if (prose) prose.innerHTML = MD.render(m.content || '') + (m.streaming && m.streamPhase === 'writing' ? '<span class="streamCursor"></span>' : '');
+  if (prose && prose.dataset.sig !== (m.content || '') + '|' + (m.streamPhase || '')) {
+    prose.dataset.sig = (m.content || '') + '|' + (m.streamPhase || '');
+    prose.innerHTML = proseHTML(m);
+  }
   scrollBottom();
 }
 App.chat.drawActive = drawActive;
+function refreshAnswer(c, msg) {
+  const idx = c.messages.indexOf(msg);
+  if (idx < 0 || App.page !== 'Chat' || App.db.currentChatId !== c.id) return false;
+  const el = main.querySelector(`.answer[data-msg="${idx}"]`);
+  if (!el) return false;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = messageHTML(msg, idx);
+  const next = tmp.firstElementChild;
+  if (!next) return false;
+  el.replaceWith(next);
+  App.syncBuddies?.(next);
+  return true;
+}
 
 async function runGeneration(c, msg, sel) {
   const controller = new AbortController();
   const idx = c.messages.indexOf(msg);
   const a = { chatId: c.id, msgIndex: idx, msg, controller, stream: null };
-  App.active = a; paint(); updateComposer();
+  App.active = a; paint(); updateComposer(); App.setMood?.('think');
   const provider = sel.provider, model = sel.model;
   const useTools = !!prefs.agentTools && provider.kind !== 'gemini';
   const apiMsgs = buildApiMessages(c, idx);
   const steps = [{ label: 'Thinking with ' + model, status: 'running' }];
   msg.steps = steps; msg.streamPhase = 'thinking';
+  drawActive();
   try {
     for (let round = 0; round < 6; round++) {
       let gotText = false;
@@ -331,7 +403,7 @@ async function runGeneration(c, msg, sel) {
         signal: controller.signal,
         onReasoning: t => { msg.reasoning = (msg.reasoning || '') + t; scheduleDraw(); },
         onDelta: t => {
-          if (!gotText) { gotText = true; msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); }
+          if (!gotText) { gotText = true; msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); App.setMood?.('speak'); }
           msg.content = (msg.content || '') + t; scheduleDraw();
         },
       });
@@ -341,7 +413,7 @@ async function runGeneration(c, msg, sel) {
         for (const tc of result.toolCalls) {
           const argHint = tc.args?.query || tc.args?.url || tc.args?.expression || '';
           const step = { label: (TOOL_LABEL[tc.name] || tc.name) + (argHint ? ': ' + argHint : ''), status: 'running', tool: tc.name };
-          steps.push(step); msg.streamPhase = 'thinking'; scheduleDraw();
+          steps.push(step); msg.streamPhase = 'thinking'; App.setMood?.('work'); scheduleDraw();
           const t0 = performance.now();
           let output;
           try { output = await runTool(tc.name, tc.args); } catch (e) { output = 'Tool error: ' + e.message; }
@@ -352,6 +424,7 @@ async function runGeneration(c, msg, sel) {
           scheduleDraw();
         }
         steps.push({ label: 'Writing answer', status: 'running' });
+        App.setMood?.('think');
         continue;
       }
       break;
@@ -362,7 +435,9 @@ async function runGeneration(c, msg, sel) {
     if (!msg.content && msg.reasoning) msg.content = '_' + msg.reasoning.trim() + '_';
     if (!msg.content) msg.content = '_Empty response from the model._';
     msg.streaming = false; msg.ts = Date.now(); msg.model = model; msg.provider = provider.name;
-    msg.steps = steps.filter(s => s.tool || s.status !== 'done' || steps.length < 3);
+    const hadTool = steps.some(s => s.tool);
+    const kept = steps.filter(s => s.tool || s.status !== 'done' || steps.length < 3);
+    msg.steps = (hadTool || msg.reasoning) ? kept : [];
     c.updatedAt = Date.now();
   } catch (e) {
     const aborted = controller.signal.aborted || e.message === 'aborted';
@@ -372,15 +447,23 @@ async function runGeneration(c, msg, sel) {
       msg.stopped = true; msg.content = (msg.content || '').trim() || '_Stopped._';
     } else {
       msg.error = true; msg.content = '**Request failed.** ' + (e.message || 'Unknown error');
+      // Keep only tool steps on errors; the error card itself is the summary.
+      msg.steps = steps.filter(s => s.tool);
     }
     msg.ts = Date.now(); c.updatedAt = Date.now();
   } finally {
     App.active = null;
     if (window.Call?.notify) window.Call.notify(msg);
     save(); saveSnapshot();
-    if (App.page === 'Chat' && App.db.currentChatId === c.id) render(); else paint();
-    updateComposer();
-    buddy.flash?.(msg.error ? 'sad' : msg.stopped ? 'wow' : 'excited');
+    if (App.page === 'Chat' && App.db.currentChatId === c.id) {
+      // Update only this answer, not the whole thread: no scroll jump, no replay animations.
+      if (!refreshAnswer(c, msg)) render();
+      updateComposer();
+      if (prefs.autoScroll && stick) scrollBottom(true);
+    } else {
+      paint(); updateComposer();
+    }
+    App.setMood?.(msg.error ? 'sad' : msg.stopped ? 'wow' : 'happy', msg.error ? 2800 : 1900);
   }
 }
 function result_model() { return ''; }
@@ -392,7 +475,7 @@ App.pages.Chat = { render: renderThread };
 App.actions.newchat = () => {
   let c = App.db.chats.find(x => !x.archived && !x.messages.length && x.id === App.db.currentChatId);
   if (!c) { c = { id: uid(), name: 'New chat', messages: [], createdAt: Date.now(), updatedAt: Date.now() }; App.db.chats.unshift(c); App.db.currentChatId = c.id; save(); }
-  closeSheet(); go('Chat'); setTimeout(() => input.focus(), 80);
+  closeSheet(); go('Chat'); setTimeout(() => input.focus({ preventScroll: true }), 240);
 };
 App.actions.chatSuggest = ([enc]) => { go('Chat'); send(decodeURIComponent(enc || ''), []); };
 App.actions.chat = ([id]) => {
@@ -456,10 +539,14 @@ App.actions.regen = ([i]) => {
 App.actions.savemsg = ([i]) => {
   const c = currentChat(); const m = c.messages[+i]; if (!m) return;
   if (m.savedId) {
-    App.db.library = App.db.library.filter(x => x.id !== m.savedId); m.savedId = ''; save(); render(); toast('Removed from Library'); return;
+    App.db.library = App.db.library.filter(x => x.id !== m.savedId); m.savedId = ''; save(); toast('Removed from Library');
+  } else {
+    const item = { id: uid(), name: makeTitle(m.content).slice(0, 60), kind: 'response', format: 'MD', content: m.content || '', mime: 'text/markdown', collection: 'Saved responses', createdAt: Date.now() };
+    App.db.library.unshift(item); m.savedId = item.id; save(); toast('Saved to Library');
   }
-  const item = { id: uid(), name: makeTitle(m.content).slice(0, 60), kind: 'response', format: 'MD', content: m.content || '', mime: 'text/markdown', collection: 'Saved responses', createdAt: Date.now() };
-  App.db.library.unshift(item); m.savedId = item.id; save(); render(); toast('Saved to Library');
+  const btn = main.querySelector(`.answer[data-msg="${i}"] [data-do="savemsg:${i}"]`);
+  if (btn) { btn.classList.toggle('filled', !!m.savedId); btn.classList.toggle('active', !!m.savedId); }
+  else if (App.page === 'Chat') render();
 };
 
 /* ---------- dictation (mic button when the composer is empty) ---------- */
