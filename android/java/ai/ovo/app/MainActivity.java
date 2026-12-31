@@ -10,6 +10,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +23,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -28,6 +32,8 @@ import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -37,8 +43,13 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -54,10 +65,13 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.GZIPInputStream;
 
 public class MainActivity extends Activity {
     private static final int REQ_FILE = 4101;
     private static final int REQ_MIC = 4102;
+    private static final int REQ_REC_PCM = 4103;
+    private static final String ASSET_HOST = "appassets.androidplatform.net";
     private WebView web;
     private FrameLayout root;
     private ValueCallback<Uri[]> fileCallback;
@@ -67,6 +81,8 @@ public class MainActivity extends Activity {
 
     private SpeechRecognizer recognizer;
     private boolean pendingListen = false;
+    private volatile boolean pcmRecording = false, pcmCancel = true, pcmPending = false;
+    private volatile AudioRecord audioRecord;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String pendingSpeech = null;
@@ -130,6 +146,12 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri != null && "https".equals(uri.getScheme()) && ASSET_HOST.equals(uri.getHost())) return serveLocal(uri);
+                return null;
+            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -197,10 +219,21 @@ public class MainActivity extends Activity {
             else if (pendingListen) js("window.__speechError && window.__speechError('Microphone permission denied')");
             pendingListen = false;
         }
+        if (requestCode == REQ_REC_PCM) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            boolean pending = pcmPending;
+            pcmPending = false;
+            if (!pending) return;
+            if (pcmCancel) js("window.__pcmCancel && window.__pcmCancel()");
+            else if (granted) startPcmInternal();
+            else js("window.__pcmError && window.__pcmError('Microphone permission denied')");
+        }
     }
 
     @Override
     protected void onDestroy() {
+        pcmRecording = false; pcmCancel = true; pcmPending = false;
+        try { AudioRecord r = audioRecord; if (r != null) r.stop(); } catch (Exception ignored) { }
         try { if (recognizer != null) { recognizer.destroy(); recognizer = null; } } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); tts = null; } } catch (Exception ignored) { }
         for (HttpURLConnection c : active.values()) { try { c.disconnect(); } catch (Exception ignored) { } }
@@ -246,6 +279,89 @@ public class MainActivity extends Activity {
                 int flags = decor.getSystemUiVisibility();
                 int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
                 decor.setSystemUiVisibility(dark ? (flags & ~light) : (flags | light));
+            }
+        });
+    }
+
+    /* ---------------- Local files for tinyasr (models + wasm/VAD assets) ---------------- */
+    private WebResourceResponse localError(Map<String, String> headers, int code, String reason) {
+        return new WebResourceResponse("text/plain", null, code, reason, headers, new ByteArrayInputStream(new byte[0]));
+    }
+
+    private WebResourceResponse serveLocal(Uri uri) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Access-Control-Expose-Headers", "Content-Length");
+        headers.put("Cache-Control", "no-store");
+        String path = uri.getPath();
+        try {
+            InputStream in;
+            long len = -1;
+            String mime = "application/octet-stream";
+            if (path != null && path.startsWith("/models/")) {
+                String name = path.substring("/models/".length());
+                if (!name.matches("[a-z0-9-]+\\.tzf")) return localError(headers, 403, "Forbidden");
+                File f = new File(new File(getFilesDir(), "models"), name);
+                if (!f.isFile()) return localError(headers, 404, "Not installed");
+                len = f.length();
+                in = new FileInputStream(f);
+            } else if (path != null && path.startsWith("/assets/")) {
+                String rel = path.substring("/assets/".length());
+                if (rel.contains("..") || rel.startsWith("/")) return localError(headers, 403, "Forbidden");
+                if (rel.endsWith(".wasm")) mime = "application/wasm";
+                String asset = "www/" + rel;
+                in = getAssets().open(asset);
+                try (android.content.res.AssetFileDescriptor afd = getAssets().openFd(asset)) { len = afd.getLength(); } catch (Exception ignored) { }
+            } else {
+                return localError(headers, 404, "Not found");
+            }
+            if (len >= 0) headers.put("Content-Length", String.valueOf(len));
+            return new WebResourceResponse(mime, null, 200, "OK", headers, in);
+        } catch (Exception e) {
+            return localError(headers, 404, "Not found");
+        }
+    }
+
+    /* ---------------- tinyasr PCM recorder ---------------- */
+    private void startPcmInternal() {
+        if (pcmRecording) return;
+        pcmCancel = false;
+        pool.execute(() -> {
+            final int rate = 16000;
+            AudioRecord rec = null;
+            try {
+                if (pcmCancel) { js("window.__pcmCancel && window.__pcmCancel()"); return; }
+                int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                if (min <= 0) min = rate;
+                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, rate * 2));
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) throw new Exception("Microphone is busy");
+                audioRecord = rec;
+                pcmRecording = true;
+                rec.startRecording();
+                js("window.__pcmStarted && window.__pcmStarted()");
+                ByteArrayOutputStream out = new ByteArrayOutputStream(rate * 2 * 16);
+                byte[] buf = new byte[3200];
+                int maxBytes = rate * 2 * 45;
+                while (pcmRecording && !pcmCancel && out.size() < maxBytes) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n > 0) out.write(buf, 0, n);
+                }
+                try { rec.stop(); } catch (Exception ignored) { }
+                pcmRecording = false;
+                if (pcmCancel) {
+                    js("window.__pcmCancel && window.__pcmCancel()");
+                } else {
+                    byte[] data = out.toByteArray();
+                    js("window.__pcmResult && window.__pcmResult(" + jsQuote(Base64.encodeToString(data, Base64.NO_WRAP)) + "," + rate + ",'')");
+                }
+            } catch (Exception e) {
+                pcmRecording = false;
+                if (pcmCancel) { js("window.__pcmCancel && window.__pcmCancel()"); return; }
+                String msg = e.getMessage() == null ? "Microphone unavailable" : e.getMessage();
+                js("window.__pcmError && window.__pcmError(" + jsQuote(msg) + ")");
+            } finally {
+                if (rec != null) { try { rec.release(); } catch (Exception ignored) { } }
+                if (audioRecord == rec) audioRecord = null;
             }
         });
     }
@@ -451,6 +567,103 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public void startPcmRecording() {
+            if (pcmRecording) return;
+            pcmCancel = false;
+            if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                pcmPending = true;
+                runOnUiThread(() -> requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_REC_PCM));
+                return;
+            }
+            startPcmInternal();
+        }
+
+        @JavascriptInterface
+        public void stopPcmRecording() {
+            pcmPending = false;
+            pcmRecording = false;
+            pcmCancel = true;
+        }
+
+        @JavascriptInterface
+        public boolean modelInstalled(String file) {
+            if (file == null || !file.matches("[a-z0-9-]+\\.tzf")) return false;
+            File f = new File(new File(getFilesDir(), "models"), file);
+            return f.isFile() && f.length() > 0;
+        }
+
+        @JavascriptInterface
+        public void deleteModel(String file) {
+            if (file == null || !file.matches("[a-z0-9-]+\\.tzf")) return;
+            File dir = new File(getFilesDir(), "models");
+            try { new File(dir, file).delete(); } catch (Exception ignored) { }
+            try { new File(dir, file + ".part").delete(); } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void installModel(final String file, final String url) {
+            if (file == null || !file.matches("[a-z0-9-]+\\.tzf")) return;
+            if (url == null || !url.startsWith("https://raw.githubusercontent.com/dkaraush/tinyasr/")) {
+                js("window.__asrDone && window.__asrDone(" + jsQuote(file) + ",false,'Invalid model URL')");
+                return;
+            }
+            pool.execute(() -> {
+                File dir = new File(getFilesDir(), "models");
+                if (!dir.exists()) dir.mkdirs();
+                File part = new File(dir, file + ".part");
+                File out = new File(dir, file);
+                HttpURLConnection conn = null;
+                try {
+                    if (out.isFile() && out.length() > 0) {
+                        js("window.__asrDone && window.__asrDone(" + jsQuote(file) + ",true,'')");
+                        return;
+                    }
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(90000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestProperty("Accept-Encoding", "identity");
+                    int status = conn.getResponseCode();
+                    if (status < 200 || status >= 300) throw new Exception("Download failed (HTTP " + status + ")");
+                    final long total = Math.max(0, conn.getContentLengthLong());
+                    final long[] got = { 0 }, lastAt = { 0 };
+                    FilterInputStream counter = new FilterInputStream(conn.getInputStream()) {
+                        @Override public int read(byte[] b, int off, int len) throws IOException {
+                            int n = super.read(b, off, len);
+                            if (n > 0) {
+                                got[0] += n;
+                                long now = System.currentTimeMillis();
+                                if (now - lastAt[0] > 120) {
+                                    lastAt[0] = now;
+                                    js("window.__asrProgress && window.__asrProgress(" + jsQuote(file) + "," + got[0] + "," + total + ")");
+                                }
+                            }
+                            return n;
+                        }
+                        @Override public int read() throws IOException {
+                            int c = super.read();
+                            if (c >= 0) got[0]++;
+                            return c;
+                        }
+                    };
+                    try (GZIPInputStream gz = new GZIPInputStream(counter); FileOutputStream fos = new FileOutputStream(part)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = gz.read(buf)) != -1) fos.write(buf, 0, n);
+                    }
+                    if (!part.renameTo(out)) throw new Exception("Could not save the model file");
+                    js("window.__asrDone && window.__asrDone(" + jsQuote(file) + ",true,'')");
+                } catch (Exception e) {
+                    try { part.delete(); } catch (Exception ignored) { }
+                    String msg = e.getMessage() == null ? "Download failed" : e.getMessage();
+                    js("window.__asrDone && window.__asrDone(" + jsQuote(file) + ",false," + jsQuote(msg) + ")");
+                } finally {
+                    if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
+                }
+            });
         }
 
         @JavascriptInterface

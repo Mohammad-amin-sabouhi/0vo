@@ -7,16 +7,51 @@ const MD = window.MD;
 let pending = [];
 const TOOL_LABEL = { web_search: 'Web search', web_fetch: 'Read page', calculator: 'Calculate', current_time: 'Current time' };
 
-function modelSelection() {
-  let p = App.db.providers.find(x => x.id === prefs.defaultProviderId);
-  let m = p && Array.isArray(p.models) && p.models.includes(prefs.defaultModelId) ? prefs.defaultModelId : '';
-  if (!p || !m) {
-    p = App.db.providers.find(x => Array.isArray(x.models) && x.models.length) || null;
-    m = p ? (p.models.includes(p.defaultModel) ? p.defaultModel : p.models[0]) : '';
+const FAST_MODEL = /(mini|flash|haiku|instant|small|lite|nano|fast|turbo|\b[1-8]b\b)/i;
+const HEAVY_MODEL = /(opus|\bpro\b|large|70b|72b|405b|reason|thinking|\bo1\b|\bo3\b|max|ultra|235b|671b)/i;
+function readyProviders() {
+  return App.db.providers.filter(p => Array.isArray(p.models) && p.models.length && (p.auth === 'none' || p.apiKey));
+}
+function modelScore(p, m) {
+  const t = p.timings?.[m];
+  const measured = !!(t && t.ttft > 0);
+  let score;
+  if (measured) score = t.ttft;
+  else if (p.lastTest?.ok && p.lastTest.ms > 0) score = p.lastTest.ms + 650;
+  else score = 2000;
+  if (FAST_MODEL.test(m)) score -= measured ? 15 : 350;
+  if (HEAVY_MODEL.test(m)) score += measured ? 25 : 500;
+  if (/sonnet/i.test(m)) score += measured ? 8 : 100;
+  return Math.max(10, Math.round(score));
+}
+function autoModelSelection() {
+  let best = null, bestScore = Infinity;
+  for (const p of App.db.providers) {
+    if (!Array.isArray(p.models) || !p.models.length || (p.auth !== 'none' && !p.apiKey)) continue;
+    for (const m of p.models) {
+      const s = modelScore(p, m);
+      if (s < bestScore) { bestScore = s; best = { provider: p, model: m, auto: true, score: s }; }
+    }
   }
-  return p && m ? { provider: p, model: m } : null;
+  return best;
+}
+function manualModelSelection() {
+  let p = App.db.providers.find(x => x.id === prefs.defaultProviderId && Array.isArray(x.models) && x.models.length);
+  if (!p) p = readyProviders()[0] || null;
+  if (!p) return null;
+  const m = p.models.includes(prefs.defaultModelId) ? prefs.defaultModelId : (p.models.includes(p.defaultModel) ? p.defaultModel : p.models[0]);
+  return m ? { provider: p, model: m, auto: false } : null;
+}
+function modelSelection() {
+  if (prefs.modelMode !== 'manual') {
+    const auto = autoModelSelection();
+    if (auto) return auto;
+  }
+  return manualModelSelection();
 }
 App.modelSelection = modelSelection;
+App.autoModelSelection = autoModelSelection;
+App.modelScore = modelScore;
 
 function currentChat() {
   let c = App.db.chats.find(x => x.id === App.db.currentChatId);
@@ -71,9 +106,8 @@ $('#pick').addEventListener('change', async e => {
 App.chat = App.chat || {};
 App.chat.attachMenu = () => {
   if (App.active) return;
-  const lib = App.db.library.filter(x => x.content && x.content.length);
   openSheet('Add to message',
-    B('pickLocal', 'Photo or file', 'file', 'full') + B('pickLibrary', 'From Library', 'Library', 'full') + B('chatPickModel', 'Select model', 'Tools', 'full') +
+    B('pickLocal', 'Photo or file', 'file', 'full') + B('pickLibrary', 'From Library', 'Library', 'full') +
     `<p class="hint">Images are sent to vision models when supported. Text files are included with your message (up to 24,000 characters each).</p>`);
 };
 App.actions.pickLocal = () => { closeSheet(); const pk = $('#pick'); pk.removeAttribute('accept'); pk.click(); };
@@ -87,7 +121,6 @@ App.actions.libpick = ([id]) => {
   if (pending.length < 6) pending.push({ name: x.name, mime: 'text/plain', size: (x.content || '').length, text: (x.content || '').slice(0, 24000), kind: 'text' });
   closeSheet(); updateComposer();
 };
-App.actions.chatPickModel = () => { closeSheet(); pickModel(); };
 
 function renderChips() {
   const el = $('#chips');
@@ -97,17 +130,14 @@ App.actions.chatUnattach = ([i]) => { pending.splice(+i, 1); updateComposer(); }
 
 /* ---------- composer ---------- */
 function updateComposer() {
-  const chip = $('#chooseChatModel'); if (!chip) return;
-  const sel = modelSelection();
-  chip.innerHTML = `<span>${esc(sel ? sel.model : 'Model')}</span>${icon('down')}`;
-  chip.title = sel ? `${sel.provider.name} / ${sel.model}` : 'Select model';
-  chip.disabled = !!App.active;
-  const btn = $('#send'), busy = !!App.active, has = input.value.trim() || pending.length;
-  const mode = busy ? 'stop' : has ? 'send' : 'mic';
-  btn.dataset.do = mode; btn.className = 'icon ' + (busy ? '' : 'primary');
+  const btn = $('#send'); if (!btn) return;
+  const busy = !!App.active, dict = !!App.dictating, has = input.value.trim() || pending.length;
+  const mode = (busy || dict) ? 'stop' : has ? 'send' : 'mic';
+  btn.dataset.do = mode; btn.className = 'icon ' + ((busy || dict) ? '' : 'primary');
   btn.innerHTML = icon(mode);
-  btn.setAttribute('aria-label', mode === 'stop' ? 'Stop generation' : mode === 'send' ? 'Send' : 'Voice input');
-  input.disabled = busy; $('#attachBtn').disabled = busy;
+  btn.setAttribute('aria-label', dict ? 'Stop dictation' : busy ? 'Stop generation' : mode === 'send' ? 'Send' : 'Voice input');
+  input.disabled = busy || dict; $('#attachBtn').disabled = busy;
+  const bar = $('#dictation'); if (bar) bar.hidden = !dict;
   renderChips(); resizeInput();
 }
 App.chat.updateComposer = updateComposer;
@@ -136,6 +166,7 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', () =
 });
 
 App.chat.sendButton = () => {
+  if (App.dictating) { stopDictation(); return; }
   if (App.active) { stopGeneration(); return; }
   const txt = input.value.trim();
   if (!txt && !pending.length) { startDictation(); return; }
@@ -144,27 +175,28 @@ App.chat.sendButton = () => {
 };
 App.chat.attachMenu = App.chat.attachMenu;
 
-/* ---------- viewing models in the composer ---------- */
+/* ---------- choosing a chat model (used from Settings) ---------- */
 function pickModel() {
   const providers = App.db.providers.filter(p => Array.isArray(p.models) && p.models.length);
   if (!providers.length) {
-    openSheet('Chat model', `<div class="empty" style="margin:20px auto 8px">${icon('key')}<h3>No models yet</h3><p>Add a model provider and at least one model to start chatting.</p></div>`,
+    openSheet('Choose chat model', `<div class="empty" style="margin:20px auto 8px">${icon('key')}<h3>No models yet</h3><p>Add a model provider and at least one model to start chatting.</p></div>`,
       { foot: `<button class="primary grow" type="button" data-do="providersNew">Add model provider</button>` });
     return;
   }
   const sel = modelSelection();
-  const body = `<input type="search" id="findModel" placeholder="Search models or providers" aria-label="Search models" autofocus autocomplete="off">
+  const body = `<input type="search" id="findModel" placeholder="Search models or providers" aria-label="Search models" autocomplete="off">
+    <p class="hint" style="margin-top:8px">Choosing a model switches Chat to Manual mode. Auto mode picks the fastest connected model for you.</p>
     <div id="chatModels" style="margin-top:10px">${modelGroups('', sel)}</div>`;
-  openSheet('Chat model', body, {
+  openSheet('Choose chat model', body, {
     foot: `${B('goProviders', 'Manage model providers', 'key', 'soft grow')}`,
     after(el) {
       const find = el.querySelector('#findModel'), list = el.querySelector('#chatModels');
       find.oninput = () => { list.innerHTML = modelGroups(find.value, sel); };
-      find.focus();
+      setTimeout(() => find.focus(), 60);
     },
   });
 }
-App.chat.pickModel = pickModel;
+App.openModelPicker = pickModel;
 App.actions.providersNew = () => { closeSheet(); go('providers'); setTimeout(() => App.providerSheet?.(), 220); };
 App.actions.goProviders = () => { closeSheet(); go('providers'); };
 function modelGroups(q, sel) {
@@ -177,6 +209,7 @@ function modelGroups(q, sel) {
   }
   return out || '<p class="mut" style="padding:10px 4px">No models match.</p>';
 }
+App.modelGroups = modelGroups;
 function monogram(name) {
   return ({ OpenAI: 'OA', Anthropic: 'AN', 'Google Gemini': 'G', OpenRouter: 'OR', DeepSeek: 'DS', Groq: 'GQ', Mistral: 'MI', xAI: 'X', 'Together AI': 'T', Perplexity: 'P', 'Ollama (local)': 'OL', 'LM Studio (local)': 'LM' })[name] || String(name || 'AI').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'AI';
 }
@@ -184,9 +217,9 @@ App.monogram = monogram;
 App.actions.usemodel = ([enc]) => {
   const [pid, ...rest] = decodeURIComponent(enc || '').split('|'); const mid = rest.join('|');
   const p = App.db.providers.find(x => x.id === pid); if (!p || !p.models.includes(mid)) return toast('Model unavailable');
-  prefs.defaultProviderId = pid; prefs.defaultModelId = mid; save(); closeSheet(); updateComposer();
-  if (App.page === 'Chat') render(); else App.render();
-  toast('Model · ' + mid);
+  prefs.defaultProviderId = pid; prefs.defaultModelId = mid; prefs.modelMode = 'manual'; save(); closeSheet(); updateComposer();
+  if (App.page === 'settings' || App.page === 'providers' || App.page === 'Chat') render();
+  toast('Manual model · ' + mid);
 };
 
 /* ---------- thread rendering ---------- */
@@ -298,7 +331,11 @@ function saveSnapshot() { try { localStorage.setItem(App.STORE, JSON.stringify({
 async function send(text, att = []) {
   if (App.active) return toast('Stop the current response first');
   const sel = modelSelection();
-  if (!sel) { toast('Add a model provider first'); go('providers'); setTimeout(() => App.providerSheet?.(), 220); return; }
+  if (!sel) {
+    const hasModels = App.db.providers.some(p => p.models?.length);
+    toast(hasModels ? 'Add an API key for a provider first' : 'Add a model provider first');
+    go('providers'); setTimeout(() => App.providerSheet?.(), 220); return;
+  }
   if (!text && !att.length) return;
   const c = currentChat();
   const images = att.filter(a => a.kind === 'image' && a.dataUrl).map(a => a.dataUrl);
@@ -388,6 +425,7 @@ async function runGeneration(c, msg, sel) {
   const a = { chatId: c.id, msgIndex: idx, msg, controller, stream: null };
   App.active = a; paint(); updateComposer(); App.setMood?.('think');
   const provider = sel.provider, model = sel.model;
+  const startedAt = performance.now(); let ttft = 0;
   const useTools = !!prefs.agentTools && provider.kind !== 'gemini';
   const apiMsgs = buildApiMessages(c, idx);
   const steps = [{ label: 'Thinking with ' + model, status: 'running' }];
@@ -403,7 +441,7 @@ async function runGeneration(c, msg, sel) {
         signal: controller.signal,
         onReasoning: t => { msg.reasoning = (msg.reasoning || '') + t; scheduleDraw(); },
         onDelta: t => {
-          if (!gotText) { gotText = true; msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); App.setMood?.('speak'); }
+          if (!gotText) { gotText = true; if (!ttft) ttft = Math.round(performance.now() - startedAt); msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); App.setMood?.('speak'); }
           msg.content = (msg.content || '') + t; scheduleDraw();
         },
       });
@@ -435,6 +473,8 @@ async function runGeneration(c, msg, sel) {
     if (!msg.content && msg.reasoning) msg.content = '_' + msg.reasoning.trim() + '_';
     if (!msg.content) msg.content = '_Empty response from the model._';
     msg.streaming = false; msg.ts = Date.now(); msg.model = model; msg.provider = provider.name;
+    // Remember real time to first token per model; Auto mode uses it to pick the fastest model.
+    if (ttft > 0) { provider.timings = provider.timings || {}; provider.timings[model] = { ttft, at: Date.now() }; }
     const hadTool = steps.some(s => s.tool);
     const kept = steps.filter(s => s.tool || s.status !== 'done' || steps.length < 3);
     msg.steps = (hadTool || msg.reasoning) ? kept : [];
@@ -463,7 +503,7 @@ async function runGeneration(c, msg, sel) {
     } else {
       paint(); updateComposer();
     }
-    App.setMood?.(msg.error ? 'sad' : msg.stopped ? 'wow' : 'happy', msg.error ? 2800 : 1900);
+    App.setMood?.(msg.error ? 'error' : msg.stopped ? 'wow' : 'happy', msg.error ? 2800 : 1900);
   }
 }
 function result_model() { return ''; }
@@ -549,27 +589,141 @@ App.actions.savemsg = ([i]) => {
   else if (App.page === 'Chat') render();
 };
 
-/* ---------- dictation (mic button when the composer is empty) ---------- */
+/* ---------- dictation: tinyasr when a model is installed, system speech otherwise ---------- */
+let dictTimer = 0, dictStartedAt = 0;
+function setDictBar(text) { const el = $('#dictText'); if (el) el.textContent = text; }
+function setDictTime(sec) { const el = $('#dictTime'); if (el) el.textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+function stopDictTimer() { clearInterval(dictTimer); dictTimer = 0; }
+function startDictTimer() {
+  stopDictTimer(); dictStartedAt = Date.now(); setDictTime(0);
+  dictTimer = setInterval(() => {
+    if (!App.dictating) return stopDictTimer();
+    const sec = Math.floor((Date.now() - dictStartedAt) / 1000);
+    setDictTime(sec);
+    if (App.dictPhase === 'recording' && sec >= 45) stopDictation();
+  }, 250);
+}
+function endDictation() {
+  stopDictTimer();
+  App.dictating = false; App.dictPhase = ''; App.dictModel = null;
+  if (!App.active && !window.Call?.active) App.setMood?.('idle');
+  updateComposer();
+}
+function appendDictated(text) {
+  const t = String(text || '').trim();
+  if (!t) return;
+  input.value = input.value.trim() ? input.value.replace(/\s+$/, '') + ' ' + t : t;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  toast('Dictated');
+}
 function startDictation() {
+  if (App.dictating || App.active) return;
+  const model = window.Asr?.activeModel?.();
+  if (model && window.OvoNative?.startPcmRecording) { startAsrDictation(model); return; }
+  startSystemDictation();
+}
+function startAsrDictation(model) {
+  App.dictating = true; App.dictPhase = 'starting'; App.dictModel = model;
+  App.setMood?.('listen');
+  setDictBar('Starting microphone…'); startDictTimer(); updateComposer();
+  try { window.OvoNative.startPcmRecording(); }
+  catch (e) { endDictation(); toast('Microphone unavailable'); }
+}
+function startSystemDictation() {
   if (window.OvoNative?.startListening) {
-    App.dictating = true;
-    try { window.OvoNative.startListening(); toast('Listening…'); } catch { App.dictating = false; toast('Microphone unavailable'); }
+    App.dictating = true; App.dictPhase = 'system'; App.dictModel = null;
+    App.setMood?.('listen');
+    setDictBar('Listening…'); startDictTimer(); updateComposer();
+    try { window.OvoNative.startListening(); }
+    catch { endDictation(); toast('Microphone unavailable'); }
     return;
   }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return toast('Voice input is available in the Android app');
   try {
     const rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.interimResults = false; rec.maxAlternatives = 1;
-    rec.onresult = e => { const t = e.results?.[0]?.[0]?.transcript || ''; if (t) { input.value = (input.value ? input.value + ' ' : '') + t; updateComposer(); input.focus(); } };
-    rec.onerror = () => toast('Could not hear you'); rec.onend = () => { App.dictating = false; };
-    App.recognition = rec; rec.start(); toast('Listening…');
-  } catch { toast('Voice input unavailable'); }
+    rec.onresult = e => { const t = e.results?.[0]?.[0]?.transcript || ''; if (t) { appendDictated(t); } endDictation(); };
+    rec.onerror = () => { toast('Could not hear you'); endDictation(); };
+    rec.onend = () => { if (App.dictating && App.dictPhase === 'system' && !App.dictModel) endDictation(); };
+    App.recognition = rec; App.dictating = true; App.dictPhase = 'system'; App.dictModel = null;
+    App.setMood?.('listen');
+    setDictBar('Listening…'); startDictTimer(); updateComposer(); rec.start();
+  } catch { endDictation(); toast('Voice input unavailable'); }
 }
+function stopDictation() {
+  if (!App.dictating) return;
+  if (App.dictPhase === 'transcribing' || App.dictPhase === 'finishing') return;
+  if (App.dictModel) {
+    // tinyasr recording: ask the native recorder to finish and return PCM.
+    App.dictPhase = 'finishing'; setDictBar('Finishing…'); updateComposer();
+    try { window.OvoNative.stopPcmRecording(); } catch { endDictation(); }
+    return;
+  }
+  try { window.OvoNative?.stopListening?.(); } catch {}
+  try { App.recognition?.stop?.(); } catch {}
+  if (!window.OvoNative?.stopListening) endDictation();
+}
+App.chat.stopDictation = stopDictation;
+
+function base64Bytes(b64) {
+  const bin = atob(String(b64 || '')); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function pcm16ToFloat32(bytes) {
+  const n = bytes.byteLength >> 1, out = new Float32Array(n), dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < n; i++) out[i] = dv.getInt16(i * 2, true) / 32768;
+  return out;
+}
+async function finishAsrDictation(b64) {
+  stopDictTimer();
+  const model = App.dictModel;
+  if (!model) return endDictation();
+  App.dictPhase = 'transcribing'; setDictBar('Transcribing…'); updateComposer();
+  try {
+    const pcm = pcm16ToFloat32(base64Bytes(b64));
+    if (pcm.length < 1600) throw new Error('That was too short. Speak a little longer.');
+    const text = await window.Asr.transcribe(pcm, model.file, window.Asr.pickLang(model), {
+      onLoadProgress: p => { if (App.dictPhase === 'transcribing') setDictBar(p > 0 && p < 1 ? 'Loading speech model… ' + Math.round(p * 100) + '%' : 'Loading speech model…'); },
+      onProgress: p => { if (App.dictPhase === 'transcribing') setDictBar('Transcribing… ' + Math.round((p || 0) * 100) + '%'); },
+    });
+    endDictation();
+    if (text) appendDictated(text); else toast('No speech recognized');
+    input.focus({ preventScroll: true });
+  } catch (e) {
+    endDictation();
+    toast('Dictation: ' + (e.message || 'could not transcribe'));
+  }
+}
+// Native audio capture callbacks (tinyasr path).
+window.__pcmStarted = () => {
+  if (!App.dictating || App.dictPhase !== 'starting') { try { window.OvoNative?.stopPcmRecording?.(); } catch {} return; }
+  App.dictPhase = 'recording'; dictStartedAt = Date.now(); setDictTime(0); setDictBar('Listening…'); updateComposer();
+};
+window.__pcmError = msg => {
+  if (!App.dictating) return;
+  endDictation(); toast('Voice: ' + (msg || 'microphone error'));
+};
+window.__pcmCancel = () => { if (App.dictating) endDictation(); };
+window.__pcmResult = (b64, rate, error) => {
+  if (!App.dictating) return;
+  if (error) { endDictation(); toast('Voice: ' + error); return; }
+  if (!App.dictModel) { endDictation(); return; }
+  finishAsrDictation(b64);
+};
+// System speech recognizer callbacks (used when no tinyasr model is installed, or during a call).
 window.__speechResult = (text, isFinal) => {
   if (window.Call?.active) { window.Call.onSpeechResult(text); return; }
-  if (App.dictating && isFinal && text) { input.value = (input.value ? input.value + ' ' : '') + text; App.dictating = false; updateComposer(); }
+  if (App.dictating && App.dictPhase !== 'transcribing' && App.dictPhase !== 'finishing' && isFinal && text) { appendDictated(text); endDictation(); }
 };
-window.__speechEnd = () => { App.dictating = false; if (window.Call?.active) window.Call.onSpeechEnd(); };
-window.__speechError = msg => { App.dictating = false; if (window.Call?.active) window.Call.onSpeechError(msg); else if (msg) toast('Voice: ' + msg); };
+window.__speechEnd = () => {
+  if (window.Call?.active) { window.Call.onSpeechEnd(); return; }
+  if (App.dictating && App.dictModel == null) endDictation();
+};
+window.__speechError = msg => {
+  if (window.Call?.active) { window.Call.onSpeechError(msg); return; }
+  if (App.dictating && App.dictModel == null) { endDictation(); if (msg) toast('Voice: ' + msg); }
+  else if (msg) toast('Voice: ' + msg);
+};
 window.__ttsDone = () => { if (window.Call?.active) window.Call.onTtsDone(); };
 })();

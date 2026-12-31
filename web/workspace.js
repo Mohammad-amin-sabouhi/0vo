@@ -321,7 +321,7 @@ App.pages.Tools = {
     main.innerHTML = `<section class="narrow"><div class="bar"><h1>Tools</h1><div class="headActions">${I('search', 'search', 'Search')}</div></div>
       <p class="mut">Your agent, your keys, your data. Everything runs directly from this device.</p>
       ${toolGroups.map(([group, items]) => `<h4 class="groupTitle">${group}${group === 'AI' ? `<span class="badge">${configured ? configured + ' provider' + (configured > 1 ? 's' : '') : 'Not configured'}</span>` : ''}</h4><div class="settingsGroup">${items.map(([k, title, sub, ic]) => `<button type="button" data-do="${k === '__call' ? 'call' : 'go:' + k}"><span class="symbol">${icon(ic)}</span><span class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`).join('')}</div>`).join('')}
-      <p class="mut center" style="margin-top:20px">0vo · v1.1.0</p></section>`;
+      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.2.0')}</p></section>`;
     paint();
   },
 };

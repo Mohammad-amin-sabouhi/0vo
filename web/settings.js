@@ -15,10 +15,12 @@ function providerStatus(p) {
 }
 function providerCard(p) {
   const st = providerStatus(p), isDefault = prefs.defaultProviderId === p.id;
+  const sel = App.modelSelection?.();
+  const tag = (prefs.modelMode !== 'manual' && sel?.auto && sel.provider.id === p.id) ? '<i>Auto pick</i>' : (prefs.modelMode === 'manual' && isDefault) ? '<i>Chat model</i>' : '';
   const host = (() => { try { return new URL(p.baseUrl).host; } catch { return p.baseUrl || 'No URL'; } })();
   return `<article class="entry">
     <div class="entryTop"><span class="mark brandMark">${esc(monogram(p.name))}</span><div class="grow">
-      <strong>${esc(p.name)} ${isDefault ? '<i>Default</i>' : ''}</strong>
+      <strong>${esc(p.name)} ${tag}</strong>
       <small>${esc(KIND_LABEL[p.kind] || 'OpenAI-compatible')} · ${esc(host)}</small>
       <small>Model: ${esc(p.defaultModel || '—')} · ${(p.models || []).length} model${(p.models || []).length === 1 ? '' : 's'}</small>
       ${p.lastTest ? `<small>${esc(fmtRelative(p.lastTest.at))} · ${esc(p.lastTest.ok ? p.lastTest.ms + ' ms' : 'failed')}</small>` : ''}
@@ -73,8 +75,8 @@ App.actions['prov:menu'] = ([id]) => {
 App.actions['prov:setdefault'] = ([id]) => {
   const p = App.db.providers.find(x => x.id === id); if (!p) return;
   if (!p.models?.length) return toast('Add a model to this provider first');
-  prefs.defaultProviderId = id; prefs.defaultModelId = p.models.includes(p.defaultModel) ? p.defaultModel : p.models[0];
-  save(); closeSheet(); render(); App.chat?.updateComposer?.(); toast('Chat now uses ' + p.name);
+  prefs.defaultProviderId = id; prefs.defaultModelId = p.models.includes(p.defaultModel) ? p.defaultModel : p.models[0]; prefs.modelMode = 'manual';
+  save(); closeSheet(); render(); App.chat?.updateComposer?.(); toast('Manual chat model · ' + p.name);
 };
 App.actions['prov:del'] = ([id]) => {
   const p = App.db.providers.find(x => x.id === id); if (!p) return;
@@ -257,6 +259,87 @@ App.actions.pvAdd = () => App.pv?.add();
 App.actions.pvSave = () => App.pv?.save();
 App.actions.pvDelete = () => App.pv?.del();
 
+/* ================= Chat model & speech to text (Settings) ================= */
+function modelSectionHTML() {
+  const mode = prefs.modelMode === 'manual' ? 'manual' : 'auto';
+  const sel = App.modelSelection?.();
+  const mark = sel ? esc(App.monogram(sel.provider.name)) : 'AI';
+  const detail = sel
+    ? (mode === 'auto' ? 'Fastest connected model right now' : 'Chosen by you') + (sel.score ? '' : '')
+    : 'Add a provider and API key first.';
+  return `<div class="modelModeCard">
+    <div class="segmented modelModeSeg" role="group" aria-label="Chat model mode">
+      <button type="button" data-do="modelmode:auto" class="${mode === 'auto' ? 'on' : ''}" aria-pressed="${mode === 'auto'}">${icon('bolt')}Auto · Fastest</button>
+      <button type="button" data-do="modelmode:manual" class="${mode === 'manual' ? 'on' : ''}" aria-pressed="${mode === 'manual'}">${icon('Tools')}Manual</button>
+    </div>
+    <p class="hint">${mode === 'auto' ? '0vo picks the fastest model across your connected providers and keys. It learns from real reply speed and connection tests, and switches when another model is faster.' : '0vo uses the model you choose. You can change it at any time.'}</p>
+    <div class="currentModel"><span class="mark brandMark">${mark}</span><div class="grow"><strong>${sel ? esc(sel.model) : 'No model available'}</strong><small>${sel ? esc(sel.provider.name) + ' · ' + detail : detail}</small></div>${sel ? `<span class="signal good">${mode === 'auto' ? 'Auto' : 'Manual'}</span>` : ''}</div>
+    ${mode === 'manual' ? `<button class="soft chooseModelBtn" type="button" data-do="choosemodel">${icon('Tools')}Choose model…</button>` : ''}
+    <button class="soft chooseModelBtn" type="button" data-do="go:providers">${icon('key')}Model Providers</button>
+  </div>`;
+}
+function asrSummary() {
+  const A = window.Asr; if (!A) return 'Not available';
+  const active = A.activeModel?.();
+  if (active) return `${active.name} installed · used for dictation`;
+  return 'No model installed · tap to install';
+}
+function asrListHTML() {
+  const A = window.Asr; if (!A) return '';
+  const installed = A.state.installed, current = prefs.asrModel;
+  return A.MODELS.map(m => {
+    const on = installed.has(m.file), pr = A.progress(m.file);
+    let right;
+    if (pr?.installing) {
+      const pct = pr.total ? Math.min(100, Math.round(pr.got / pr.total * 100)) : 0;
+      right = `<span class="asrProgress"><progress max="1" value="${pr.total ? pr.got / pr.total : 0}"></progress><small>${pr.phase === 'unpack' ? 'Unpacking…' : pr.phase === 'saving' ? 'Saving…' : pct + '%'}</small></span>`;
+    } else if (on) {
+      right = `${current === m.file ? '<span class="badge on">In use</span>' : `<button type="button" class="soft" data-do="asrUse:${m.file}">Use</button>`}<button type="button" class="icon" data-do="asrDel:${m.file}" aria-label="Delete ${esc(m.name)} model">${icon('trash')}</button>`;
+    } else {
+      right = `<button type="button" class="soft installBtn" data-do="asrInstall:${m.file}">${icon('download')}Install · ${m.mb} MB</button>`;
+    }
+    return `<div class="asrRow${on ? ' on' : ''}" data-asr-row="${esc(m.file)}"><span class="asrIcon">${icon(on ? 'check' : 'mic')}</span><div class="grow"><strong>${esc(m.name)}</strong><small>${esc(m.sub)}</small></div><div class="asrRight">${right}</div></div>`;
+  }).join('');
+}
+function openAsrSheet() {
+  openSheet('Speech to text', `<p class="hint" style="margin-top:2px">On-device dictation with <b>tinyasr</b>. Install a model once (about 30–38 MB); it runs fully on this phone and your voice never leaves it. Tap the mic in the message box to dictate.</p><div id="asrList" class="asrList">${asrListHTML()}</div><p class="mut" style="font-size:12px;margin:12px 2px 0">Models: dkaraush/tinyasr · Apache-2.0. Language is set by the model.</p>`);
+}
+const asrRefresh = () => {
+  const list = dlg.open && dlg.querySelector('#asrList');
+  if (list) { const top = list.scrollTop; list.innerHTML = asrListHTML(); list.scrollTop = top; }
+  const sm = $('#asrSummary'); if (sm) sm.textContent = asrSummary();
+};
+window.Asr?.onChange?.(asrRefresh);
+App.actions.asrSheet = () => openAsrSheet();
+App.actions.asrInstall = ([file]) => {
+  const A = window.Asr, m = A?.modelInfo(file); if (!A || !m) return;
+  if (!A.native() && !window.DecompressionStream) return toast('Model install needs the Android app');
+  A.install(file).catch(e => toast('Speech model: ' + (e.message || 'failed')));
+};
+App.actions.asrUse = ([file]) => {
+  const A = window.Asr; if (!A?.isInstalled(file)) return toast('Install this model first');
+  prefs.asrModel = file; save(); asrRefresh(); toast(A.modelLabel(file) + ' is used for dictation');
+};
+App.actions.asrDel = ([file]) => {
+  const A = window.Asr; if (!A?.isInstalled(file)) return;
+  confirmSheet('Delete speech model?', A.modelLabel(file) + ' will be removed from this phone. You can install it again later.', () => {
+    A.remove(file); closeSheet(); toast('Speech model deleted');
+    if (App.page === 'settings') openAsrSheet();
+  }, 'Delete');
+};
+App.actions.modelmode = ([mode]) => {
+  const next = mode === 'manual' ? 'manual' : 'auto';
+  if (next === 'manual') {
+    const cur = App.autoModelSelection?.() || App.modelSelection?.();
+    const def = App.db.providers.find(p => p.id === prefs.defaultProviderId && p.models?.includes(prefs.defaultModelId));
+    if (!def && cur) { prefs.defaultProviderId = cur.provider.id; prefs.defaultModelId = cur.model; }
+  }
+  prefs.modelMode = next; save(); paint(); App.chat?.updateComposer?.();
+  if (App.page === 'settings') render();
+  toast(next === 'auto' ? 'Chat model · Auto (fastest)' : 'Chat model · Manual');
+};
+App.actions.choosemodel = () => App.openModelPicker?.();
+
 /* ================= Settings ================= */
 const prefSwitch = (k, label, desc = '') => `<label><span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span><input class="switch" type="checkbox" data-pref="${k}" ${prefs[k] ? 'checked' : ''}></label>`;
 const prefSelect = (k, label, values) => `<label><span>${esc(label)}</span><select data-pref="${k}">${values.map(v => opt(v, v, prefs[k])).join('')}</select></label>`;
@@ -270,6 +353,12 @@ App.pages.settings = {
         <label><span>Accent${prefs.accent === 'Mono' ? '<small>White / monochrome</small>' : ''}</span><span class="colors">${Object.keys(App.ACCENTS).map(n => `<button type="button" data-do="setaccent:${n}" aria-label="${n} accent" aria-pressed="${prefs.accent === n}" style="background:${n === 'Mono' ? 'linear-gradient(135deg,#18181b 50%,#f4f4f5 50%)' : App.ACCENTS[n][0]}"></button>`).join('')}</span></label>
         ${prefSelect('fontSize', 'Text size', ['Small', 'Default', 'Large'])}
         ${prefSelect('density', 'Density', ['Comfortable', 'Compact'])}
+      </div>
+      <h4 class="groupTitle">Chat model</h4>
+      ${modelSectionHTML()}
+      <h4 class="groupTitle">Speech to text <span class="badge">tinyasr</span></h4>
+      <div class="settingsGroup">
+        <button type="button" data-do="asrSheet"><span class="symbol">${icon('mic')}</span><span class="grow"><strong>Dictation models</strong><small id="asrSummary">${esc(asrSummary())}</small></span>${icon('next')}</button>
       </div>
       <h4 class="groupTitle">Chat</h4>
       <div class="preferenceRows">
@@ -288,7 +377,7 @@ App.pages.settings = {
         ${B('clear', 'Erase all data', 'trash', 'full danger')}
       </div>
       <p class="mut">Backups include chats, workspace items and provider settings without API keys. API keys stay only in this app on this device.</p>
-      <p class="mut center" style="margin-top:18px">0vo · v1.1.0</p>
+      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.2.0')}</p>
     </section>`;
     paint();
   },
@@ -327,7 +416,7 @@ App.pages.appearance = {
   render() {
     const p = prefs;
     const swatches = ['#ffffff', '#e5e7eb', '#111114', '#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
-    const moods = ['idle', 'happy', 'think', 'work', 'listen', 'speak', 'excited', 'wink', 'love', 'wow', 'sleep', 'sad', 'angry', 'dizzy'];
+    const moods = ['idle', 'happy', 'think', 'work', 'listen', 'speak', 'excited', 'wink', 'love', 'wow', 'sleep', 'sad', 'error', 'angry', 'dizzy'];
     main.innerHTML = `<section class="narrow">${head('Assistant Appearance', 'tools', B('go:tools', 'Done', 'check', 'primary'))}
       <div class="avStage"><div class="avHero"><agent-buddy data-pinned mood="${esc(p.expression || 'idle')}"></agent-buddy></div><h2 id="previewName">${esc(p.name || 'Ovo')}</h2>
         <div class="moodChips" role="group" aria-label="Preview mood">${moods.map(x => `<button type="button" data-avmood="${x}" class="${x === p.expression ? 'on' : ''}">${x}</button>`).join('')}</div></div>
@@ -335,7 +424,7 @@ App.pages.appearance = {
         <label><span>Name</span><input data-av="name" type="text" maxlength="24" value="${esc(p.name || 'Ovo')}" style="max-width:46%"></label>
         <label><span>Default mood</span><select data-av="expression">${moods.map(x => opt(x, x, p.expression)).join('')}</select></label>
         <label style="display:block"><span>Color</span><div class="colors" style="margin-top:9px">${swatches.map(c => `<button type="button" data-avcolor="${c}" aria-label="${c}" aria-pressed="${(p.color || '#ffffff').toLowerCase() === c}" style="background:${c}"></button>`).join('')}<input type="color" data-av="color" value="${esc(p.color || '#ffffff')}"></div></label>
-        <label><span>Header size <small>${p.size || 60} px</small></span><input data-av="size" type="range" min="36" max="84" value="${p.size || 60}"></label>
+        <label><span>Header size <small>${p.size || 84} px</small></span><input data-av="size" type="range" min="52" max="112" value="${p.size || 84}"></label>
         <label><span>Motion intensity <small>${p.intensity ?? 80}%</small></span><input data-av="intensity" type="range" min="0" max="100" value="${p.intensity ?? 80}"></label>
       </div>
       <div class="preferenceRows">
@@ -360,6 +449,7 @@ function bindAppearance() {
       save(); paint();
       if (el.type === 'range') { const s = el.closest('label')?.querySelector('small'); if (s) s.textContent = k === 'size' ? prefs.size + ' px' : prefs.intensity + '%'; }
       if (k === 'color') $$('[data-avcolor]').forEach(b => b.setAttribute('aria-pressed', b.dataset.avcolor === prefs.color));
+      if (k === 'size' || k === 'showInHeader') App.measureChrome?.();
     };
   });
   $$('[data-avcolor]').forEach(b => b.onclick = () => { prefs.color = b.dataset.avcolor; save(); paint(); $$('[data-avcolor]').forEach(x => x.setAttribute('aria-pressed', x.dataset.avcolor === prefs.color)); const ci = $('[data-av=color]'); if (ci) ci.value = prefs.color; });
@@ -368,7 +458,7 @@ function bindAppearance() {
     $$('[data-avmood]').forEach(x => x.classList.toggle('on', x === b));
   });
 }
-App.actions.avReset = () => { Object.assign(prefs, { name: 'Ovo', color: '#ffffff', expression: 'idle', size: 60, intensity: 80, animations: true, idleAnimations: true, particles: true, sleepWhenIdle: false, showInHeader: true }); save(); App.pages.appearance.render(); toast('Appearance reset'); };
+App.actions.avReset = () => { Object.assign(prefs, { name: 'Ovo', color: '#ffffff', expression: 'idle', size: 84, intensity: 80, animations: true, idleAnimations: true, particles: true, sleepWhenIdle: false, showInHeader: true }); save(); App.pages.appearance.render(); App.measureChrome?.(); toast('Appearance reset'); };
 
 /* ================= Profile, Help, About ================= */
 App.pages.profile = {
@@ -390,8 +480,8 @@ App.pages.help = {
   render() {
     main.innerHTML = `<section class="narrow">${head('Help & Support', 'tools')}
       <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift);margin-bottom:12px"><h3>1 · Connect a provider</h3><p class="mut">Open Model Providers, choose a provider such as OpenAI, Anthropic or Google Gemini, paste your API key, then tap Test &amp; fetch models. Pick the models you want and save.</p>${B('go:providers', 'Open Model Providers', 'key', 'soft')}</div>
-      <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift);margin-bottom:12px"><h3>2 · Chat with agent tools</h3><p class="mut">Ask questions, attach images or text files, and let the agent search the web, read pages and calculate. Tap the model chip in the message box to switch models.</p>${B('newchat', 'Start a new chat', 'plus', 'soft')}</div>
-      <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift);margin-bottom:12px"><h3>3 · Voice call</h3><p class="mut">Tap Call in the top bar to talk with your agent. Speech recognition and text-to-speech use your phone's system services.</p>${B('call', 'Start a voice call', 'Call', 'soft')}</div>
+      <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift);margin-bottom:12px"><h3>2 · Chat with agent tools</h3><p class="mut">Ask questions, attach images or text files, and let the agent search the web, read pages and calculate. Choose Auto or Manual chat model in Settings → Chat model.</p>${B('newchat', 'Start a new chat', 'plus', 'soft')}</div>
+      <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift);margin-bottom:12px"><h3>3 · Voice and dictation</h3><p class="mut">Tap Call in the top bar to talk with your agent. For dictation, install a tinyasr speech model in Settings → Speech to text, then tap the mic in the message box. Calls use your phone's speech service.</p>${B('call', 'Start a voice call', 'Call', 'soft')}</div>
       <div class="card" style="border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--lift)"><h3>4 · Privacy</h3><p class="mut">API keys stay in this app on this device. Requests go directly to the provider you selected. Export a backup from Settings to keep your chats and workspace.</p></div>
     </section>`;
     paint();
@@ -399,7 +489,7 @@ App.pages.help = {
 };
 App.pages.about = {
   render() {
-    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version 1.1.0 · Built for Android</small></div></section>`;
+    main.innerHTML = `<section class="narrow">${head('About', 'tools')}<div class="about"><agent-buddy></agent-buddy><h2>0vo</h2><p>Personal agent for Android</p><p class="mut">One place for providers, API keys and models. Real streaming chat, agent tools, voice and a workspace that stays on your phone.</p><small>Version ${esc(App.VERSION || '1.2.0')} · Built for Android</small></div></section>`;
     paint();
   },
 };

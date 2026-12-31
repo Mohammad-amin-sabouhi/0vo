@@ -43,10 +43,11 @@ const opt = (v, label, sel) => `<option value="${esc(v)}" ${v === sel ? 'selecte
 
 const ACCENTS = { Mono: ['#18181b', '#f4f4f5'], Ocean: ['#1d5f9e', '#8cc4ff'], Forest: ['#1c6b4a', '#7fe0b4'], Amber: ['#9a5a10', '#ffce8a'], Violet: ['#5b48b8', '#c4b2ff'] };
 const DEFAULT_PREFS = {
-  theme: 'Light', accent: 'Mono', name: 'Ovo', color: '#ffffff', expression: 'idle', size: 60,
+  theme: 'Light', accent: 'Mono', name: 'Ovo', color: '#ffffff', expression: 'idle', size: 84,
   animations: true, particles: true, idleAnimations: true, sleepWhenIdle: false, intensity: 80, showInHeader: true,
   enterToSend: true, autoScroll: true, showReasoning: true, agentTools: true, timestamps: true,
   fontSize: 'Default', density: 'Comfortable', defaultProviderId: '', defaultModelId: '', systemPrompt: '',
+  modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true,
 };
 const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], activity: [], recent: [] });
 
@@ -56,6 +57,13 @@ try {
   if (saved && typeof saved === 'object') {
     db = { ...blank(), ...saved, prefs: { ...DEFAULT_PREFS, ...(saved.prefs || {}) } };
     for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
+    // One-time migration from 1.1: the header mascot is bigger by default now.
+    if (!saved.prefs || !saved.prefs.ui2) {
+      if (!saved.prefs || saved.prefs.size == null || saved.prefs.size === 60 || saved.prefs.size === 76) db.prefs.size = 84;
+      if (!db.prefs.modelMode) db.prefs.modelMode = 'auto';
+      db.prefs.ui2 = true;
+    }
+    if (!db.prefs.asrLang || typeof db.prefs.asrLang !== 'object') db.prefs.asrLang = {};
   }
 } catch (e) { db = blank(); }
 const prefs = db.prefs;
@@ -80,6 +88,7 @@ function logActivity(text) {
 let page = 'Chat';
 const ui = { q: '', filter: '', sort: 'Recent', grid: true };
 const App = { $, $$, main, dlg, input, dock, buddy, esc, uid, icon, B, I, opt, ACCENTS, paths, db, prefs, save, logActivity, blank, STORE, pages: {}, actions: {} };
+App.page = 'Chat';
 window.App = App;
 // db/prefs can be replaced on import or reset.
 App.getDB = () => db;
@@ -122,7 +131,7 @@ function setMood(m, ms = 0) {
   if (ms) moodTimer = setTimeout(() => { if (App.mood === m && !window.Call?.active) setMood('idle'); }, ms);
 }
 App.mood = 'idle';
-App.VERSION = '1.1.0';
+App.VERSION = '1.2.0';
 App.setMood = setMood;
 App.syncBuddies = syncBuddies;
 function paint() {
@@ -171,7 +180,7 @@ function updateNav() {
   dock.classList.toggle('no-compose', page !== 'Chat');
 }
 function go(p) {
-  if (dlg.open) closeSheet();
+  if (dlg.open) closeSheet(true);
   const ALIAS = { tools: 'Tools', chat: 'Chat', library: 'Library', ideas: 'Ideas', goals: 'Goals' };
   p = ALIAS[p] || p;
   if (!SUBPAGES.includes(p) && !NAV.includes(p) && !App.pages[p]) p = 'Chat';
@@ -184,17 +193,36 @@ App.go = go;
 let renderedPage = '';
 function render() {
   page = App.page || 'Chat';
+  App.page = page;
   const changed = page !== renderedPage && renderedPage !== '';
   renderedPage = page;
   document.body.dataset.page = page;
   paint(); updateNav();
   const pg = App.pages[page] || App.pages.Chat;
-  const canVT = changed && !dlg.open && prefs.animations && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches;
-  if (canVT) {
-    try { document.startViewTransition(() => { pg.render(); }); return; } catch (e) { /* fall through */ }
-  }
+  // Pages swap instantly: no cross-fade, no flash and no layout jump.
+  void changed;
   pg.render();
 }
+/* Keep the floating header and dock heights in CSS variables so the scroller clears them. */
+let chromeQueued = false;
+function measureChrome() {
+  chromeQueued = false;
+  const h = $('header'), d = $('#dock');
+  if (h) document.documentElement.style.setProperty('--head-h', Math.round(h.offsetTop + h.offsetHeight + 12) + 'px');
+  if (d) document.documentElement.style.setProperty('--dock-h', Math.round(d.offsetHeight + 10) + 'px');
+}
+function queueMeasure() {
+  if (chromeQueued) return; chromeQueued = true;
+  requestAnimationFrame(measureChrome);
+}
+App.measureChrome = queueMeasure;
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(queueMeasure);
+  if ($('header')) ro.observe($('header'));
+  if ($('#dock')) ro.observe($('#dock'));
+}
+window.addEventListener('resize', queueMeasure);
+queueMeasure();
 App.render = render;
 App.actions.go = ([p]) => go(p || 'Chat');
 
@@ -220,6 +248,7 @@ function openSheet(title, bodyHtml, opts = {}) {
   if (dlg.open && dlg.classList.contains('closing')) finishClose(false);
   if (!dlg.open) sheetBefore = document.activeElement;
   resetDlg();
+  dlg.classList.remove('overlayDlg', 'callDlg');
   dlg.classList.add('sheetDlg');
   dlg.innerHTML = `<div class="sheet ${opts.wide ? 'wide' : ''}"><div class="grab" aria-hidden="true"></div><div class="sheetHead"><h2>${esc(title)}</h2><button class="icon" type="button" data-do="close" aria-label="Close">${icon('close')}</button></div><div class="sheetBody">${bodyHtml}</div>${opts.foot ? `<div class="sheetFoot">${opts.foot}</div>` : ''}</div>`;
   dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
@@ -238,6 +267,21 @@ function closeSheet(instant = false) {
   closeTimer = setTimeout(() => finishClose(), 175);
 }
 App.openSheet = openSheet; App.closeSheet = closeSheet;
+/* Full-screen dialog (voice call). Caller owns its content and close button. */
+function openOverlay(html, cls = '') {
+  clearTimeout(closeTimer); closeTimer = 0;
+  if (dlg.open && dlg.classList.contains('closing')) finishClose(false);
+  if (!dlg.open) sheetBefore = document.activeElement;
+  resetDlg();
+  dlg.classList.remove('sheetDlg');
+  dlg.classList.add('overlayDlg');
+  if (cls) dlg.classList.add(cls);
+  dlg.innerHTML = html;
+  if (!dlg.open) dlg.showModal();
+  App.sheetOpen = true;
+  queueMeasure();
+}
+App.openOverlay = openOverlay;
 
 function confirmSheet(title, text, onOk, okLabel = 'Confirm') {
   openSheet(title, `<p class="mut" style="margin-bottom:14px">${esc(text)}</p>`, {
@@ -267,7 +311,7 @@ document.addEventListener('click', e => {
   const action = b.dataset.do;
   if (action === 'send' || action === 'stop' || action === 'mic') { App.chat?.sendButton(); return; }
   if (action === 'attach') { App.chat?.attachMenu(); return; }
-  if (action === 'models') { App.chat?.pickModel(); return; }
+  if (action === 'dictStop') { App.chat?.stopDictation?.(); return; }
   if (action === 'drawer') { openDrawer(); return; }
   if (action === 'call') { App.actions.call?.(); return; }
   if (action === 'profile') { go('profile'); return; }
@@ -302,7 +346,7 @@ function openDrawer() {
   const html = `<div class="drawer" role="dialog" aria-label="Menu"><div class="drawerInner">
     <div class="dHead">
       <div class="dAva"><agent-buddy data-follow></agent-buddy></div>
-      <div class="grow"><strong>${esc(p.name || '0vo')}</strong><small><i class="pulseDot"></i>${sel ? esc(sel.model) : 'No model connected'}</small></div>
+      <div class="grow"><strong>${esc(p.name || '0vo')}</strong><small><i class="pulseDot"></i>${sel ? esc(sel.model) + (sel.auto ? ' · auto' : '') : 'No model connected'}</small></div>
       <button class="icon dBtn" type="button" data-do="close" aria-label="Close">${icon('close')}</button>
     </div>
     <button class="newChat" type="button" data-do="newchat"><span class="ncPlus">${icon('plus')}</span><span>New chat</span>${icon('next')}</button>
@@ -313,14 +357,14 @@ function openDrawer() {
     ${tiles}
     <div class="dFoot">
       <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
-      <small>0vo · v${App.VERSION || '1.1.0'}</small>
+      <small>0vo · v${App.VERSION || '1.2.0'}</small>
     </div>
   </div></div>`;
   clearTimeout(closeTimer); closeTimer = 0;
   if (dlg.open && dlg.classList.contains('closing')) finishClose(false);
   if (!dlg.open) sheetBefore = document.activeElement;
   resetDlg();
-  dlg.classList.remove('sheetDlg');
+  dlg.classList.remove('sheetDlg', 'overlayDlg', 'callDlg');
   dlg.innerHTML = html;
   dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
   dlg.oncancel = e => { e.preventDefault(); closeSheet(); };

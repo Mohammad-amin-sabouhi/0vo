@@ -21,11 +21,11 @@
 <div id="dock">
   <div id="compose">
     <div id="box">
+      <div id="dictation" class="dictation" hidden><span class="recDot"></span><span id="dictText">Listening…</span><span id="dictTime">0:00</span><button type="button" class="dictStop" data-do="dictStop">Stop</button></div>
       <div class="row wrap" id="chips"></div>
       <div class="row">
         <button class="icon" aria-label="Attach" data-do="attach" id="attachBtn"></button>
         <textarea dir="auto" rows="1" id="input" aria-label="Message" placeholder="Message 0vo…"></textarea>
-        <button type="button" id="chooseChatModel" class="modelPick" data-do="models" aria-label="Select model"></button>
         <button id="send" aria-label="Send" class="icon primary"></button>
       </div>
     </div>
@@ -41,6 +41,7 @@
 <script src="markdown.js"></script>
 <script src="providers.js"></script>
 <script src="core.js"></script>
+<script src="asr.js"></script>
 <script src="chat.js"></script>
 <script src="workspace.js"></script>
 <script src="settings.js"></script>
