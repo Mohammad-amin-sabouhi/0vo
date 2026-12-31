@@ -1,0 +1,147 @@
+// Voice call: real speech recognition, streaming model replies and text-to-speech.
+(() => {
+'use strict';
+const { $, dlg, esc, icon, prefs, toast, openSheet, closeSheet, paint, go, save } = App;
+const { streamChat } = window.Ovo;
+const fmtDur = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+
+const Call = window.Call = {
+  active: false, busy: false, muted: false, started: 0, timer: 0, history: [], listening: false,
+  start() {
+    const sel = App.modelSelection?.();
+    if (!sel) { toast('Add a model provider first'); go('providers'); return; }
+    if (App.active) return toast('Stop the current response first');
+    Object.assign(this, { active: true, busy: false, muted: false, listening: false, started: Date.now(), history: [], sel, partial: '', rec: null });
+    const html = `<div class="callPanel">
+      <agent-buddy></agent-buddy>
+      <h2>${esc(prefs.name || 'Ovo')}</h2>
+      <div id="callStatus" role="status">Connecting…</div>
+      <div id="callDuration">00:00</div>
+      <div id="callTranscript"></div>
+      <div class="callBtns">
+        <button type="button" class="icon" id="callMuteBtn" data-do="callMute" aria-label="Mute">${icon('mic')}</button>
+        <button type="button" class="icon end" data-do="callEnd" aria-label="End call">${icon('Call')}</button>
+      </div>
+      <small class="mut" style="display:block;margin-top:10px">${esc(sel.provider.name)} · ${esc(sel.model)}</small>
+    </div>`;
+    openSheet('Voice call', html, { after() {} });
+    dlg.onclick = e => { if (e.target === dlg) Call.end(); };
+    dlg.oncancel = e => { e.preventDefault(); Call.end(); };
+    clearInterval(this.timer);
+    this.timer = setInterval(() => { const el = $('#callDuration'); if (el) el.textContent = fmtDur(Date.now() - this.started); }, 500);
+    paint();
+    setTimeout(() => { if (this.active) this.listen(); }, 350);
+  },
+  setStatus(t) { const el = $('#callStatus'); if (el) el.textContent = t; },
+  addBubble(role, text, pending = false) {
+    const box = $('#callTranscript'); if (!box) return null;
+    const el = document.createElement('div'); el.className = 'bubble ' + role; el.textContent = text;
+    box.appendChild(el); box.scrollTop = box.scrollHeight; return el;
+  },
+  updateBubble(text) { const box = $('#callTranscript'); const last = box?.lastElementChild; if (last) { last.textContent = text || '…'; box.scrollTop = box.scrollHeight; } },
+  listen() {
+    if (!this.active || this.busy || this.muted) return;
+    this.listening = true;
+    this.setStatus('Listening…');
+    const buddyEl = dlg.querySelector('agent-buddy'); buddyEl?.setAttribute('mood', 'think'); paint();
+    if (window.OvoNative?.startListening) {
+      try { window.OvoNative.startListening(); } catch { this.setStatus('Microphone unavailable'); this.listening = false; }
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { this.listening = false; this.setStatus('Voice input is available in the Android app'); return; }
+    try {
+      const rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.interimResults = false; rec.maxAlternatives = 1;
+      this.rec = rec;
+      rec.onresult = e => { const t = e.results?.[0]?.[0]?.transcript || ''; this.onSpeechResult(t); };
+      rec.onerror = e => this.onSpeechError(e.error || 'microphone error');
+      rec.onend = () => { this.listening = false; };
+      rec.start();
+    } catch { this.listening = false; this.setStatus('Microphone unavailable'); }
+  },
+  stopListening() {
+    this.listening = false;
+    try { window.OvoNative?.stopListening?.(); } catch {}
+    try { this.rec?.stop?.(); } catch {}
+  },
+  onSpeechResult(text) {
+    if (!this.active) return;
+    this.listening = false;
+    const t = String(text || '').trim();
+    if (!t || this.busy) return;
+    this.busy = true;
+    this.addBubble('user', t);
+    this.ask(t);
+  },
+  onSpeechEnd() { this.listening = false; },
+  onSpeechError(msg) {
+    if (!this.active || this.busy) return;
+    this.listening = false;
+    if (this.muted) return;
+    this.setStatus('Didn\'t catch that — listening again…');
+    setTimeout(() => { if (this.active && !this.busy && !this.muted) this.listen(); }, 1200);
+  },
+  async ask(text) {
+    const sel = this.sel = this.sel || App.modelSelection();
+    this.setStatus('Thinking…');
+    this.history.push({ role: 'user', content: text });
+    this.addBubble('bot', '…');
+    let answer = '';
+    try {
+      const system = `You are ${prefs.name || '0vo'}, a personal assistant on a live voice call. Reply in 1 to 3 short conversational sentences. Do not use Markdown, lists, headings or code unless the user explicitly asks. Today is ${new Date().toDateString()}.`;
+      const res = await streamChat(sel.provider, sel.model, this.history.slice(-12), { system, onDelta: t => { if (!answer) this.setStatus('Speaking…'); answer += t; this.updateBubble(answer); } });
+      if (!answer.trim()) answer = (res.text || '').trim();
+      if (!answer) answer = 'Sorry, I did not get an answer.';
+      this.history.push({ role: 'assistant', content: answer });
+      this.updateBubble(answer);
+      this.setStatus('Speaking…');
+      this.speak(answer);
+    } catch (e) {
+      this.history.pop();
+      this.updateBubble('Sorry, I could not reach the model. ' + (e.message || 'Connection error'));
+      this.setStatus('Connection error');
+      this.busy = false;
+      setTimeout(() => { if (this.active && !this.muted) this.listen(); }, 2200);
+    }
+  },
+  speak(text) {
+    const clean = String(text).replace(/```[\s\S]*?```/g, ' code block omitted ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[#*_`>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1500);
+    const buddyEl = dlg.querySelector('agent-buddy'); buddyEl?.setAttribute('mood', 'happy');
+    if (window.OvoNative?.speak) { try { window.OvoNative.speak(clean); return; } catch {} }
+    if ('speechSynthesis' in window) {
+      try {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(clean); u.onend = () => this.onTtsDone(); u.onerror = () => this.onTtsDone(); u.lang = document.documentElement.lang || navigator.language || 'en-US';
+        speechSynthesis.speak(u); return;
+      } catch {}
+    }
+    setTimeout(() => this.onTtsDone(), 700);
+  },
+  onTtsDone() {
+    if (!this.active) return;
+    this.busy = false;
+    const buddyEl = dlg.querySelector('agent-buddy'); buddyEl?.setAttribute('mood', prefs.expression || 'idle'); paint();
+    if (!this.muted) this.listen();
+  },
+  toggleMute() {
+    if (!this.active) return;
+    this.muted = !this.muted;
+    const b = $('#callMuteBtn'); if (b) b.classList.toggle('active', this.muted);
+    if (this.muted) {
+      this.stopListening(); try { window.OvoNative?.stopSpeaking?.(); } catch {} try { speechSynthesis?.cancel?.(); } catch {}
+      this.setStatus('Muted');
+    } else { this.busy = false; this.listen(); }
+  },
+  end() {
+    if (!this.active) return;
+    this.active = false; this.busy = false;
+    clearInterval(this.timer);
+    this.stopListening();
+    try { window.OvoNative?.stopSpeaking?.(); } catch {} try { speechSynthesis?.cancel?.(); } catch {}
+    closeSheet(); paint();
+  },
+};
+App.actions.call = () => Call.start();
+App.actions.callEnd = () => Call.end();
+App.actions.callMute = () => Call.toggleMute();
+})();

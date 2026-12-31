@@ -1,0 +1,472 @@
+// Network bridge, provider presets and real model provider clients.
+(() => {
+'use strict';
+
+/* ---------------- Network: native Android bridge with fetch fallback ---------------- */
+const netPending = new Map();
+let netSeq = 0;
+window.__netResponse = (id, status, headersJson, body, error) => {
+  const h = netPending.get(id); if (!h) return; netPending.delete(id);
+  if (error) h.reject(new Error(error)); else h.resolve({ status: +status, headers: safeParse(headersJson) || {}, body: body || '' });
+};
+window.__netHead = (id, status, headersJson) => { netPending.get(id)?.onHead?.(+status, safeParse(headersJson) || {}); };
+window.__netChunk = (id, text) => { netPending.get(id)?.onChunk?.(text || ''); };
+window.__netClose = (id, status, body, error) => {
+  const h = netPending.get(id); if (!h) return; netPending.delete(id);
+  h.onClose?.({ status: +status, body: body || '', error: error || '' });
+};
+function safeParse(s) { try { return JSON.parse(s); } catch { return null; } }
+const nativeAvailable = () => typeof window.OvoNative !== 'undefined' && window.OvoNative && typeof window.OvoNative.netRequest === 'function';
+
+function netRequest(method, url, headers = {}, body = null, timeoutSec = 60) {
+  if (nativeAvailable()) {
+    return new Promise((resolve, reject) => {
+      const id = 'r' + (++netSeq);
+      netPending.set(id, { resolve, reject });
+      try { window.OvoNative.netRequest(id, method, url, JSON.stringify(headers), body == null ? '' : String(body), timeoutSec * 1000); }
+      catch (e) { netPending.delete(id); reject(e); }
+    });
+  }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutSec * 1000);
+  return fetch(url, { method, headers, body: body == null ? undefined : body, signal: ctl.signal })
+    .then(async r => {
+      const text = await r.text();
+      const h = {}; r.headers.forEach((v, k) => h[k] = v);
+      return { status: r.status, headers: h, body: text };
+    })
+    .catch(e => { throw new Error(e.name === 'AbortError' ? 'Request timed out' : (e.message || 'Network request failed')); })
+    .finally(() => clearTimeout(timer));
+}
+
+function netStream(method, url, headers = {}, body = null, handlers = {}) {
+  const id = 's' + (++netSeq);
+  let aborted = false;
+  if (nativeAvailable()) {
+    netPending.set(id, handlers);
+    try { window.OvoNative.netStream(id, method, url, JSON.stringify(headers), body == null ? '' : String(body), 180000); }
+    catch (e) { netPending.delete(id); handlers.onError?.(e.message || 'Request failed'); }
+  } else {
+    const ctl = new AbortController();
+    aborted = false;
+    const handle = { abort() { aborted = true; ctl.abort(); } };
+    (async () => {
+      try {
+        const r = await fetch(url, { method, headers, body: body == null ? undefined : body, signal: ctl.signal });
+        handlers.onHead?.(r.status, {});
+        const full = await r.text();
+        if (full) handlers.onChunk?.(full);
+        handlers.onClose?.({ status: r.status, body: full, error: '' });
+      } catch (e) {
+        if (aborted) handlers.onClose?.({ status: 0, body: '', error: 'aborted' });
+        else handlers.onError?.(e.message || 'Network request failed');
+      }
+    })();
+    return { abort() { aborted = true; ctl.abort(); netPending.delete(id); } };
+  }
+  return { abort() { aborted = true; try { window.OvoNative.netAbort(id); } catch {} netPending.delete(id); handlers.onClose?.({ status: 0, body: '', error: 'aborted' }); } };
+}
+
+/* ---------------- Provider presets ---------------- */
+const PRESETS = [
+  { id: 'openai', name: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', auth: 'bearer', mark: 'OA',
+    models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o4-mini'] },
+  { id: 'anthropic', name: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', auth: 'x-api-key', mark: 'AN',
+    models: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5', 'claude-3-7-sonnet-latest'] },
+  { id: 'gemini', name: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', auth: 'goog', mark: 'G',
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'] },
+  { id: 'openrouter', name: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', auth: 'bearer', mark: 'OR',
+    models: ['openai/gpt-4o-mini', 'anthropic/claude-sonnet-4', 'google/gemini-2.5-flash', 'deepseek/deepseek-chat'] },
+  { id: 'deepseek', name: 'DeepSeek', kind: 'openai', baseUrl: 'https://api.deepseek.com/v1', auth: 'bearer', mark: 'DS',
+    models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { id: 'groq', name: 'Groq', kind: 'openai', baseUrl: 'https://api.groq.com/openai/v1', auth: 'bearer', mark: 'GQ',
+    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'openai/gpt-oss-120b'] },
+  { id: 'mistral', name: 'Mistral', kind: 'openai', baseUrl: 'https://api.mistral.ai/v1', auth: 'bearer', mark: 'MI',
+    models: ['mistral-large-latest', 'mistral-small-latest', 'codestral-latest'] },
+  { id: 'xai', name: 'xAI', kind: 'openai', baseUrl: 'https://api.x.ai/v1', auth: 'bearer', mark: 'X',
+    models: ['grok-3', 'grok-3-mini', 'grok-2-vision-1212'] },
+  { id: 'together', name: 'Together AI', kind: 'openai', baseUrl: 'https://api.together.xyz/v1', auth: 'bearer', mark: 'T',
+    models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'Qwen/Qwen2.5-72B-Instruct-Turbo'] },
+  { id: 'perplexity', name: 'Perplexity', kind: 'openai', baseUrl: 'https://api.perplexity.ai', auth: 'bearer', mark: 'P',
+    models: ['sonar', 'sonar-pro', 'sonar-reasoning'] },
+  { id: 'ollama', name: 'Ollama (local)', kind: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', auth: 'none', mark: 'OL', models: [] },
+  { id: 'lmstudio', name: 'LM Studio (local)', kind: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', auth: 'none', mark: 'LM', models: [] },
+  { id: 'custom', name: 'Custom (OpenAI-compatible)', kind: 'openai', baseUrl: '', auth: 'bearer', mark: 'AI', models: [] },
+];
+
+const AUTH_LABELS = { bearer: 'Bearer token', 'x-api-key': 'x-api-key header', goog: 'x-goog-api-key header', none: 'No authentication' };
+
+function cleanBase(p) {
+  let b = String(p.baseUrl || '').trim().replace(/\/+$/, '');
+  b = b.replace(/\/chat\/completions$/i, '').replace(/\/messages$/i, '');
+  return b;
+}
+function authHeaders(p) {
+  const h = {};
+  if (p.headers && typeof p.headers === 'object') Object.assign(h, p.headers);
+  const auth = p.auth || (p.kind === 'anthropic' ? 'x-api-key' : p.kind === 'gemini' ? 'goog' : 'bearer');
+  if (p.apiKey) {
+    if (auth === 'bearer') h.Authorization = 'Bearer ' + p.apiKey;
+    else if (auth === 'x-api-key') { h['x-api-key'] = p.apiKey; h['anthropic-version'] = h['anthropic-version'] || '2023-06-01'; }
+    else if (auth === 'goog') h['x-goog-api-key'] = p.apiKey;
+  }
+  if (p.kind === 'anthropic') {
+    h['anthropic-version'] = h['anthropic-version'] || '2023-06-01';
+    h['anthropic-dangerous-direct-browser-access'] = 'true';
+  }
+  return h;
+}
+function errorMessage(status, body) {
+  let msg = '';
+  try { const j = JSON.parse(body); msg = j?.error?.message || j?.message || j?.error?.msg || (typeof j?.error === 'string' ? j.error : '') || j?.detail || ''; } catch { msg = String(body || '').replace(/<[^>]+>/g, ' ').trim().slice(0, 240); }
+  if (!msg) msg = status ? `HTTP ${status}` : 'Network error';
+  if (status === 401 || status === 403) msg = `Authentication failed (${status}). Check the API key. ${msg !== `HTTP ${status}` ? msg : ''}`.trim();
+  else if (status === 429) msg = `Rate limit or quota reached (429). ${msg}`;
+  else if (status === 404) msg = `Endpoint or model not found (404). Check the base URL and model ID. ${msg}`;
+  else if (status >= 500) msg = `Provider error (${status}). ${msg}`;
+  return msg;
+}
+
+/* ---------------- Model catalog per provider ---------------- */
+async function listModels(p) {
+  const base = cleanBase(p);
+  if (!base) throw new Error('Base URL is missing');
+  const headers = { ...authHeaders(p) };
+  let url, method = 'GET', body = null;
+  if (p.kind === 'gemini') url = `${base}/models?pageSize=200`;
+  else if (p.kind === 'anthropic') { url = `${base}/models?limit=100`; }
+  else url = `${base}/models`;
+  const res = await netRequest(method, url, headers, body, 25);
+  if (res.status < 200 || res.status >= 300) throw new Error(errorMessage(res.status, res.body));
+  const j = safeParse(res.body);
+  let items = j?.data || j?.models || [];
+  if (!Array.isArray(items)) items = [];
+  const ids = [];
+  for (const it of items) {
+    if (typeof it === 'string') { ids.push(it); continue; }
+    let id = it.id || it.name || it.model || '';
+    if (p.kind === 'gemini') id = String(id).replace(/^models\//, '');
+    if (id) ids.push(id);
+  }
+  return [...new Set(ids)].sort();
+}
+
+async function testProvider(p) {
+  const started = performance.now();
+  try {
+    const ids = await listModels(p);
+    return { ok: true, ms: Math.round(performance.now() - started), models: ids, message: ids.length ? `Connected · ${ids.length} models available` : 'Connected · no models listed' };
+  } catch (e) {
+    return { ok: false, ms: Math.round(performance.now() - started), message: e.message || 'Connection failed' };
+  }
+}
+
+/* ---------------- Message normalisation ---------------- */
+function splitDataUrl(url) {
+  const m = /^data:([^;,]+);base64,(.*)$/s.exec(url || '');
+  return m ? { mime: m[1], data: m[2] } : null;
+}
+
+function toOpenAI(messages, system) {
+  const out = [];
+  if (system) out.push({ role: 'system', content: system });
+  for (const m of messages) {
+    if (m.role === 'tool') { out.push({ role: 'tool', tool_call_id: m.toolCallId, content: String(m.content ?? '') }); continue; }
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      out.push({ role: 'assistant', content: m.content || null, tool_calls: m.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args || {}) } })) });
+      continue;
+    }
+    if (m.images?.length) {
+      const parts = [{ type: 'text', text: m.content || '' }];
+      for (const img of m.images) parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+      out.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: parts });
+    } else out.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content || '' });
+  }
+  return out;
+}
+function toAnthropic(messages, system) {
+  const out = [];
+  for (const m of messages) {
+    if (m.role === 'tool') {
+      const block = { type: 'tool_result', tool_use_id: m.toolCallId, content: String(m.content ?? '') };
+      const last = out[out.length - 1];
+      if (last && last.role === 'user' && Array.isArray(last.content) && last.content.every(b => b.type === 'tool_result')) last.content.push(block);
+      else out.push({ role: 'user', content: [block] });
+      continue;
+    }
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      const blocks = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const t of m.toolCalls) blocks.push({ type: 'tool_use', id: t.id, name: t.name, input: t.args || {} });
+      out.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    if (m.images?.length) {
+      const blocks = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const img of m.images) { const d = splitDataUrl(img.dataUrl); if (d) blocks.push({ type: 'image', source: { type: 'base64', media_type: d.mime, data: d.data } }); }
+      out.push({ role: 'user', content: blocks });
+    } else {
+      // Anthropic requires alternating roles and non-empty content; merge consecutive same-role turns.
+      const role = m.role === 'assistant' ? 'assistant' : 'user';
+      const last = out[out.length - 1];
+      if (last && last.role === role) last.content += '\n\n' + (m.content || '');
+      else out.push({ role, content: m.content || '' });
+    }
+  }
+  return out;
+}
+function toGemini(messages, system) {
+  const contents = [];
+  for (const m of messages) {
+    if (m.role === 'tool' || m.role === 'assistant' && m.toolCalls?.length) continue;
+    const role = m.role === 'assistant' ? 'model' : 'user';
+    const parts = [];
+    if (m.content) parts.push({ text: m.content });
+    for (const img of m.images || []) { const d = splitDataUrl(img.dataUrl); if (d) parts.push({ inlineData: { mimeType: d.mime, data: d.data } }); }
+    if (!parts.length) continue;
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) last.parts.push(...parts);
+    else contents.push({ role, parts });
+  }
+  return { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents };
+}
+
+/* ---------------- Streaming chat ---------------- */
+// messages: [{role:'user'|'assistant'|'tool', content, images?, toolCalls?, toolCallId?}]
+// opts: { system, tools, signal, temperature, onDelta, onReasoning }
+// returns Promise<{ text, reasoning, toolCalls:[{id,name,args}], usage, finishReason }>
+function streamChat(provider, model, messages, opts = {}) {
+  return new Promise((resolve, reject) => {
+    if (!provider) return reject(new Error('No provider selected'));
+    if (!model) return reject(new Error('No model selected'));
+    if (!cleanBase(provider)) return reject(new Error('Provider base URL is missing'));
+    const kind = provider.kind || 'openai';
+    const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders(provider) };
+    let url, body;
+    const temperature = typeof opts.temperature === 'number' ? opts.temperature : undefined;
+    if (kind === 'anthropic') {
+      url = `${cleanBase(provider)}/messages`;
+      body = { model, max_tokens: 8192, stream: true, messages: toAnthropic(messages, opts.system) };
+      if (opts.system) body.system = opts.system;
+      if (temperature != null) body.temperature = temperature;
+      if (opts.tools?.length) body.tools = opts.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+    } else if (kind === 'gemini') {
+      url = `${cleanBase(provider)}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+      const g = toGemini(messages, opts.system);
+      body = { contents: g.contents };
+      if (g.systemInstruction) body.systemInstruction = g.systemInstruction;
+      body.generationConfig = {};
+      if (temperature != null) body.generationConfig.temperature = temperature;
+      if (opts.tools?.length) body.tools = [{ functionDeclarations: opts.tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })) }];
+      body.safetySettings = [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+      ];
+    } else {
+      url = `${cleanBase(provider)}/chat/completions`;
+      body = { model, stream: true, messages: toOpenAI(messages, opts.system) };
+      if (temperature != null) body.temperature = temperature;
+      if (opts.tools?.length) body.tools = opts.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+    }
+
+    const out = { text: '', reasoning: '', toolCalls: [], usage: null, finishReason: '' };
+    let status = 0, rawBody = '', buffer = '', closed = false, stream = null;
+    const finish = (err) => {
+      if (closed) return; closed = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      if (err) reject(err instanceof Error ? err : new Error(String(err)));
+      else if (status && (status < 200 || status >= 300)) reject(new Error(errorMessage(status, rawBody)));
+      else {
+        out.toolCalls = out.toolCalls.filter(Boolean).map(t => ({ id: t.id || ('call_' + Math.random().toString(36).slice(2, 10)), name: t.name, args: safeParse(t.args || '{}') || {} }));
+        resolve(out);
+      }
+    };
+    const onAbort = () => { finish(new Error('aborted')); try { stream?.abort(); } catch {} };
+    if (opts.signal) {
+      if (opts.signal.aborted) return finish(new Error('aborted'));
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    function handleEvent(data) {
+      if (!data || data === '[DONE]') return;
+      let j; try { j = JSON.parse(data); } catch { return; }
+      if (Array.isArray(j)) { j.forEach(handleJson); return; }
+      handleJson(j);
+    }
+    function handleJson(j) {
+      if (kind === 'anthropic') {
+        const t = j.type;
+        if (t === 'error') { rawBody = JSON.stringify(j); status = status || 500; return; }
+        if (t === 'message_start') { if (j.message?.usage) out.usage = { input: j.message.usage.input_tokens, output: j.message.usage.output_tokens }; return; }
+        if (t === 'content_block_start') {
+          const cb = j.content_block;
+          if (cb?.type === 'tool_use') out.toolCalls[j.index] = { id: cb.id, name: cb.name, args: '' };
+          return;
+        }
+        if (t === 'content_block_delta') {
+          const d = j.delta;
+          if (d?.type === 'text_delta' && d.text) { out.text += d.text; opts.onDelta?.(d.text); }
+          else if (d?.type === 'thinking_delta' && d.thinking) { out.reasoning += d.thinking; opts.onReasoning?.(d.thinking); }
+          else if (d?.type === 'input_json_delta') { const tc = out.toolCalls[j.index]; if (tc) tc.args += d.partial_json || ''; }
+          return;
+        }
+        if (t === 'message_delta') {
+          if (j.delta?.stop_reason) out.finishReason = j.delta.stop_reason;
+          if (j.usage?.output_tokens != null) { out.usage = { ...(out.usage || {}), output: j.usage.output_tokens }; }
+          return;
+        }
+        return;
+      }
+      if (kind === 'gemini') {
+        if (j.error) { rawBody = JSON.stringify(j); status = status || (j.error.code || 500); return; }
+        const cand = j.candidates?.[0];
+        if (cand) {
+          if (cand.finishReason) out.finishReason = cand.finishReason;
+          for (const part of cand.content?.parts || []) {
+            if (part.text && !part.thought) { out.text += part.text; opts.onDelta?.(part.text); }
+            else if (part.text && part.thought) { out.reasoning += part.text; opts.onReasoning?.(part.text); }
+            if (part.functionCall) { out.toolCalls.push({ id: 'call_' + Math.random().toString(36).slice(2, 10), name: part.functionCall.name, args: JSON.stringify(part.functionCall.args || {}) }); }
+          }
+        }
+        if (j.usageMetadata) out.usage = { input: j.usageMetadata.promptTokenCount, output: j.usageMetadata.candidatesTokenCount };
+        return;
+      }
+      // OpenAI-compatible
+      if (j.error) { rawBody = JSON.stringify(j); status = status || 500; return; }
+      if (j.usage) out.usage = { input: j.usage.prompt_tokens, output: j.usage.completion_tokens, total: j.usage.total_tokens };
+      const c = j.choices?.[0];
+      if (!c) return;
+      if (c.finish_reason) out.finishReason = c.finish_reason;
+      const d = c.delta || c.message || {};
+      if (typeof d.reasoning_content === 'string' && d.reasoning_content) { out.reasoning += d.reasoning_content; opts.onReasoning?.(d.reasoning_content); }
+      else if (typeof d.reasoning === 'string' && d.reasoning) { out.reasoning += d.reasoning; opts.onReasoning?.(d.reasoning); }
+      if (typeof d.content === 'string' && d.content) { out.text += d.content; opts.onDelta?.(d.content); }
+      if (Array.isArray(d.tool_calls)) {
+        for (const tc of d.tool_calls) {
+          const idx = tc.index ?? out.toolCalls.length;
+          const cur = out.toolCalls[idx] ||= { id: '', name: '', args: '' };
+          if (tc.id) cur.id = tc.id;
+          if (tc.function?.name) cur.name += tc.function.name;
+          if (tc.function?.arguments) cur.args += tc.function.arguments;
+        }
+      }
+    }
+    function feed(text) {
+      buffer += text;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl).replace(/\r$/, ''); buffer = buffer.slice(nl + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data) { try { handleEvent(data); } catch (e) { /* ignore malformed event */ } }
+      }
+    }
+
+    stream = netStream('POST', url, headers, JSON.stringify(body), {
+      onHead(st) { status = st; },
+      onChunk(text) {
+        if (status && (status < 200 || status >= 300)) { rawBody += text; return; }
+        feed(text);
+        if (kind === 'openai' && rawBody.length > 4096) rawBody = rawBody.slice(-2048);
+        if (status && (status < 200 || status >= 300)) return;
+        rawBody = rawBody.length > 2048 ? rawBody.slice(-2048) : rawBody;
+      },
+      onClose({ status: st, body: rest, error }) {
+        if (st) status = st;
+        if (rest && (status < 200 || status >= 300 || !status)) rawBody += rest;
+        if (error && error !== 'aborted' && !out.text && !out.toolCalls.length) {
+          if (buffer.trim()) feed('\n');
+          return finish(new Error(error));
+        }
+        if (buffer.trim()) feed('\n');
+        if (!out.text && !out.toolCalls.length && status && (status < 200 || status >= 300)) return finish(new Error(errorMessage(status, rawBody)));
+        if (!out.text && !out.toolCalls.length && !out.reasoning && out.finishReason && !['stop', 'end_turn', 'length', 'max_tokens', 'STOP'].includes(out.finishReason)) {
+          return finish(new Error('Generation stopped: ' + out.finishReason));
+        }
+        finish();
+      },
+      onError(msg) { finish(new Error(msg || 'Connection failed')); },
+    });
+  });
+}
+
+/* ---------------- Tools the agent can call ---------------- */
+const TOOL_DEFS = [
+  { name: 'web_search', description: 'Search the web for current information. Returns titles, links and snippets.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search query' } }, required: ['query'] } },
+  { name: 'web_fetch', description: 'Open a web page URL and return its readable text. Use after web_search or when the user gives a link.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } },
+  { name: 'calculator', description: 'Evaluate an arithmetic expression precisely.', parameters: { type: 'object', properties: { expression: { type: 'string', description: 'e.g. (1250*0.18)+45' } }, required: ['expression'] } },
+  { name: 'current_time', description: 'Get the current date and time on the user device.', parameters: { type: 'object', properties: {} } },
+];
+function decodeEntities(s) {
+  return String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&nbsp;/g, ' ');
+}
+function stripHtml(html) {
+  let title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').trim();
+  let body = html
+    .replace(/<(script|style|noscript|svg|template|iframe|nav|footer|header)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  body = decodeEntities(body).replace(/[ \t\f\v]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+  return { title: decodeEntities(title), text: body };
+}
+function calc(expr) {
+  const src = String(expr || '').replace(/\^/g, '**').replace(/[×x]/g, '*').replace(/÷/g, '/').replace(/π/g, 'Math.PI');
+  if (!/^[\d\s+\-*/().%eE,**MathPIsqrt]+$/.test(src)) throw new Error('Only numbers and + - * / ( ) % ^ sqrt are allowed');
+  const allowed = src.replace(/\bsqrt\b/g, 'Math.sqrt');
+  const val = Function('"use strict"; return (' + allowed + ')')();
+  if (typeof val !== 'number' || !isFinite(val)) throw new Error('Expression did not produce a number');
+  return String(+val.toFixed(10));
+}
+async function runTool(name, args) {
+  try {
+    if (name === 'calculator') return calc(args.expression);
+    if (name === 'current_time') return new Date().toString() + ' (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ')';
+    if (name === 'web_fetch') {
+      let url = String(args.url || '').trim();
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      const res = await netRequest('GET', url, { 'User-Agent': 'Mozilla/5.0 (Linux; Android) OvoAgent', Accept: 'text/html,application/xhtml+xml,text/plain' }, null, 25);
+      if (res.status < 200 || res.status >= 300) return `Could not fetch ${url} (HTTP ${res.status})`;
+      const ct = String(res.headers['content-type'] || '').toLowerCase();
+      if (ct.includes('text/plain') || ct.includes('application/json')) return res.body.slice(0, 7000);
+      const { title, text } = stripHtml(res.body);
+      return `URL: ${url}\nTitle: ${title || '(none)'}\n\n${text.slice(0, 7000)}`;
+    }
+    if (name === 'web_search') {
+      const q = String(args.query || '').trim();
+      if (!q) return 'Empty query';
+      const res = await netRequest('POST', 'https://html.duckduckgo.com/html/', {
+        'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0 (Linux; Android) OvoAgent', Accept: 'text/html',
+      }, 'q=' + encodeURIComponent(q), 25);
+      if (res.status < 200 || res.status >= 300) return `Search failed (HTTP ${res.status})`;
+      const html = res.body;
+      const results = [];
+      const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<\/div>)/g;
+      let m;
+      while ((m = re.exec(html)) && results.length < 7) {
+        let link = decodeEntities(m[1]);
+        const ud = /[?&]uddg=([^&]+)/.exec(link);
+        if (ud) { try { link = decodeURIComponent(ud[1]); } catch {} }
+        if (link.startsWith('//')) link = 'https:' + link;
+        const title = decodeEntities(m[2].replace(/<[^>]+>/g, '')).trim();
+        const snippet = decodeEntities((m[3] || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+        if (title) results.push(`${results.length + 1}. ${title}\n${link}${snippet ? '\n' + snippet : ''}`);
+      }
+      return results.length ? results.join('\n\n') : 'No results found.';
+    }
+    return 'Unknown tool: ' + name;
+  } catch (e) {
+    return 'Tool error: ' + (e.message || String(e));
+  }
+}
+
+window.Ovo = window.Ovo || {};
+Object.assign(window.Ovo, {
+  Net: { request: netRequest, stream: netStream, native: nativeAvailable },
+  PRESETS, AUTH_LABELS, cleanBase, authHeaders, errorMessage, listModels, testProvider, streamChat,
+  TOOL_DEFS, runTool, parseDataUrl: splitDataUrl,
+});
+})();

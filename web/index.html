@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#ffffff">
+<title>0vo · Personal agent</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <button class="icon" data-do="drawer" aria-label="Menu" id="menuBtn"></button>
+  <div id="brand">
+    <agent-buddy tabindex="0" aria-label="Assistant"></agent-buddy>
+    <button data-do="profile" id="brandName">0vo</button>
+  </div>
+  <button class="call" data-do="call" aria-label="Voice call" id="callBtn"></button>
+</header>
+<main aria-label="Workspace" tabindex="-1"></main>
+<div id="dock">
+  <div id="compose">
+    <div id="box">
+      <div class="row wrap" id="chips"></div>
+      <div class="row">
+        <button class="icon" aria-label="Attach" data-do="attach" id="attachBtn"></button>
+        <textarea dir="auto" rows="1" id="input" aria-label="Message" placeholder="Message 0vo…"></textarea>
+        <button type="button" id="chooseChatModel" class="modelPick" data-do="models" aria-label="Select model"></button>
+        <button id="send" aria-label="Send" class="icon primary"></button>
+      </div>
+    </div>
+  </div>
+  <nav aria-label="Main"></nav>
+</div>
+<input type="file" id="pick" multiple hidden>
+<input type="file" id="importFile" accept=".json,application/json" hidden>
+<dialog></dialog>
+<div id="toast" role="status"></div>
+<script src="buddy.js"></script>
+<script src="markdown.js"></script>
+<script src="providers.js"></script>
+<script src="core.js"></script>
+<script src="chat.js"></script>
+<script src="workspace.js"></script>
+<script src="settings.js"></script>
+<script src="call.js"></script>
+<script>
+App.$('header>.icon').innerHTML=App.icon('Menu');App.$('#callBtn').innerHTML=App.icon('Call')+'<span>Call</span>';App.$('#attachBtn').innerHTML=App.icon('plus');
+App.paint();App.render();setTimeout(()=>App.runDailyAutomations&&App.runDailyAutomations(),900);
+</script>
+</body>
+</html>
