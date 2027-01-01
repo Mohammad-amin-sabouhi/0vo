@@ -5,7 +5,9 @@ const { $, $$, main, dlg, input, buddy, esc, uid, icon, B, I, opt, prefs, toast,
 const { streamChat, TOOL_DEFS, runTool } = window.Ovo;
 const MD = window.MD;
 let pending = [];
-const TOOL_LABEL = { web_search: 'Web search', web_fetch: 'Read page', calculator: 'Calculate', current_time: 'Current time' };
+const TOOL_LABEL = { web_search: 'Web search', web_fetch: 'Read page', calculator: 'Calculate', current_time: 'Current time', save_memory: 'Save memory', create_automation: 'Create automation', cancel_automation: 'Cancel automation', list_automations: 'List automations', add_task: 'Add task', complete_task: 'Complete task', list_tasks: 'List tasks', save_goal: 'Create goal' };
+App.toolLabels = TOOL_LABEL;
+App.toolLabel = name => (App.toolLabels?.[name] || TOOL_LABEL[name] || name);
 
 const FAST_MODEL = /(mini|flash|haiku|instant|small|lite|nano|fast|turbo|\b[1-8]b\b)/i;
 const HEAVY_MODEL = /(opus|\bpro\b|large|70b|72b|405b|reason|thinking|\bo1\b|\bo3\b|max|ultra|235b|671b)/i;
@@ -211,7 +213,7 @@ function modelGroups(q, sel) {
 }
 App.modelGroups = modelGroups;
 function monogram(name) {
-  return ({ OpenAI: 'OA', Anthropic: 'AN', 'Google Gemini': 'G', OpenRouter: 'OR', DeepSeek: 'DS', Groq: 'GQ', Mistral: 'MI', xAI: 'X', 'Together AI': 'T', Perplexity: 'P', 'Ollama (local)': 'OL', 'LM Studio (local)': 'LM' })[name] || String(name || 'AI').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'AI';
+  return ({ '0vo Free': '0F', OpenAI: 'OA', Anthropic: 'AN', 'Google Gemini': 'G', OpenRouter: 'OR', DeepSeek: 'DS', Groq: 'GQ', Mistral: 'MI', xAI: 'X', 'Together AI': 'T', Perplexity: 'P', 'Ollama (local)': 'OL', 'LM Studio (local)': 'LM' })[name] || String(name || 'AI').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'AI';
 }
 App.monogram = monogram;
 App.actions.usemodel = ([enc]) => {
@@ -252,7 +254,7 @@ function messageHTML(m, i) {
   if (m.role === 'user') {
     const imgs = (m.images || []).map(src => `<img class="att" alt="Attached image" src="${esc(src)}">`).join('');
     const files = (m.files || []).map(f => `<span class="fileTag">${icon('file')}${esc(f.name)}</span>`).join('');
-    return `<div class="me" dir="auto">${esc(m.content || '')}${files ? `<div>${files}</div>` : ''}${imgs}</div>`;
+    return `<div class="meWrap"><div class="me" dir="auto">${esc(m.content || '')}${files ? `<div>${files}</div>` : ''}${imgs}</div><div class="meActions">${I('copyuser:' + i, 'copy', 'Copy message')}${I('editmsg:' + i, 'edit', 'Edit and resend')}</div></div>`;
   }
   const streaming = !!m.streaming;
   const actions = streaming ? '' : `<div class="actions">${m.error ? `<button type="button" class="retryBtn" data-do="regen:${i}">${icon('retry')}Try again</button>` : ''}${I('copy:' + i, 'copy', 'Copy response')}${I('regen:' + i, 'retry', 'Regenerate')}${I('share:' + i, 'share', 'Share response')}${I('savemsg:' + i, 'save', 'Save to Library', m.savedId ? 'filled active' : '')}</div>`;
@@ -271,7 +273,7 @@ function welcomeHTML(sel) {
   ];
   return `<div class="welcome"><div class="hero"><agent-buddy></agent-buddy></div><h2>What's on your mind?</h2><p class="connPill"><span class="signal good"></span>${esc(sel.provider.name)} · ${esc(sel.model)}${prefs.agentTools && sel.provider.kind !== 'gemini' ? ' · Tools on' : ''}</p><div class="suggestions">${suggestions.map(s => `<button type="button" data-do="chatSuggest:${encodeURIComponent(s.t)}"><span class="sIcon">${icon(s.ic)}</span><span class="sText">${esc(s.t)}</span>${icon('next')}</button>`).join('')}</div></div>`;
 }
-let stick = true;
+let stick = true, scrollRaf = 0, scrollIdle = 0, bodyScrolling = false;
 function nearBottom() { return main.scrollHeight - main.scrollTop - main.clientHeight < 110; }
 function scrollBottom(force) {
   if (!force && !(prefs.autoScroll && stick)) return;
@@ -279,11 +281,16 @@ function scrollBottom(force) {
 }
 App.scrollBottom = scrollBottom;
 main.addEventListener('scroll', () => {
-  const near = nearBottom();
-  if (App.page === 'Chat') stick = near;
-  document.body.classList.toggle('scrolled', main.scrollTop > 16);
-  const away = App.page === 'Chat' && !near && (main.scrollHeight - main.scrollTop - main.clientHeight > 170);
-  document.body.classList.toggle('showJump', away);
+  if (!scrollRaf) scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0;
+    const near = nearBottom();
+    if (App.page === 'Chat') stick = near;
+    document.body.classList.toggle('scrolled', main.scrollTop > 16);
+    const away = App.page === 'Chat' && !near && (main.scrollHeight - main.scrollTop - main.clientHeight > 170);
+    document.body.classList.toggle('showJump', away);
+  });
+  if (!bodyScrolling) { bodyScrolling = true; document.body.classList.add('scrolling'); }
+  clearTimeout(scrollIdle); scrollIdle = setTimeout(() => { bodyScrolling = false; document.body.classList.remove('scrolling'); }, 160);
 }, { passive: true });
 App.actions.chatBottom = () => { stick = true; document.body.classList.remove('showJump'); main.scrollTo({ top: main.scrollHeight, behavior: 'smooth' }); };
 
@@ -319,22 +326,104 @@ function buildApiMessages(c, beforeIndex) {
   }
   return out;
 }
-function systemPrompt(c) {
+/* Smart detail: decide how much explanation the request needs. */
+const DEEP_RE = /(چرا|چگونه|چطور|چطوری|توضیح|توضيح|مقایسه|تحلیل|مراحل|آموزش|کد|برنامه|خطا|باگ|رفع|راهنما|چیه|فرق|why|how|explain|compare|difference|analy[sz]e|step[ -]by[ -]step|guide|tutorial|walk ?through|code|debug|error|fix|write a|design|plan|architecture|strategy|pros and cons|مزایا|معایب)/i;
+function detailNote(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  const words = t.split(/\s+/).filter(Boolean).length;
+  const deep = t.length > 220 || words > 45 || DEEP_RE.test(t) || /\n/.test(t) || ((t.match(/[?؟]/g) || []).length >= 2) || /^\s*(\d+[.)]|[-*•])\s/m.test(t);
+  const short = !deep && t.length <= 70 && words <= 10;
+  if (short) return 'Answer style: the request is simple. Reply very briefly: 1 to 2 short sentences, or one compact list. No intro, no filler, no restating the question.';
+  if (deep) return 'Answer style: the request needs depth. Start with the direct answer in one or two sentences, then give the details: short headings, numbered steps, a table or a short code block where useful, and a practical conclusion or next step. Be specific with names, numbers, dates and sources when known. Keep every line useful.';
+  return 'Answer style: reply at a medium length. Give the direct answer first, then only the key details or one short example. Skip filler and long intros.';
+}
+App.detailNote = detailNote;
+function systemPrompt(c, detail = '') {
   const mems = prefs.useMemories === false ? [] : App.db.memories.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   const mem = mems.map(m => `- ${m.name}${m.desc ? ': ' + m.desc : ''}`).join('\n');
   const proj = projectForChat(c);
   const projFiles = proj ? (proj.files || []).map(fid => App.db.library.find(l => l.id === fid)).filter(Boolean) : [];
   const fileText = projFiles.map(l => `### ${l.name}\n${String(l.content || '').slice(0, 8000)}`).join('\n\n');
+  const now = new Date();
+  const timeStr = now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) + ', ' + now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) + ' (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ')';
+  const autos = (App.db.automations || []).filter(a => a.enabled);
+  const autoList = autos.map(a => `- ${a.name} [${a.trigger}${a.time ? ' at ' + a.time : ''}]${a.prompt ? ': ' + String(a.prompt).replace(/\s+/g, ' ').slice(0, 140) : ''}`).join('\n');
+  const openTasks = (App.db.tasks || []).filter(t => !t.done);
+  const taskList = openTasks.map(t => `- ${t.name}${t.due ? ' (due ' + t.due + ')' : ''}${t.repeat && t.repeat !== 'none' ? ' [repeats ' + t.repeat + ']' : ''}`).join('\n');
+  const goals = (App.db.goals || []).filter(g => !g.done);
+  const goalList = goals.map(g => `- ${g.name}${g.due ? ' (due ' + g.due + ')' : ''}${g.priority ? ' · ' + g.priority : ''}${(g.tasks || []).length ? ' · ' + (g.tasks || []).filter(x => x.done).length + '/' + g.tasks.length + ' steps done' : ''}`).join('\n');
+  const toolNames = (window.Ovo.TOOL_DEFS || []).map(t => t.name);
+  const conns = (App.db.connections || []).filter(x => x.connected || x.token);
+  const connNames = conns.map(x => x.name || x.id);
   return [
-    `You are ${prefs.name || '0vo'}, a personal AI agent on the user's Android phone. Today is ${new Date().toDateString()}.`,
-    'Be accurate, clear and practical. Use Markdown when it helps: short headings, lists, tables and fenced code blocks with a language tag. Never invent facts, links or API results.',
-    prefs.agentTools ? 'You have tools: web_search (search the web), web_fetch (read a URL), calculator (exact math), current_time. Use them when the answer depends on current facts, a given link or precise arithmetic. Cite sources as Markdown links when you used web tools.' : '',
-    mem ? `Memories about the user:\n${mem}` : '',
+    `You are ${prefs.name || '0vo'}, a personal AI agent on the user's Android phone. Now: ${timeStr}.`,
+    'Be accurate, clear and practical. Use Markdown when it helps: short headings, lists, tables and fenced code blocks with a language tag. Never invent facts, links, numbers or API results. Reply in the language of the user.',
+    prefs.agentTools ? `You have tools: ${toolNames.join(', ')}. Use them whenever the answer depends on current facts (web_search, then web_fetch for key pages), a given link or precise arithmetic. Cite web sources as Markdown links with their domain and date when available.` : '',
+    prefs.agentTools ? 'You also manage the user workspace. Act, do not just promise:\n- Recurring or scheduled request ("every day", "each morning", "هر روز", "روزانه", "هر هفته") -> call create_automation with name, prompt and trigger (use Daily with time HH:MM when the user gives an hour).\n- User cancels, stops or pauses such a routine in chat -> call cancel_automation for the matching automation.\n- A durable fact about the user (name, city, work, preferences, people, projects, health, goals) -> call save_memory.\n- A one-time to-do -> call add_task. User says a task is done -> call complete_task.\n- A goal or plan to track -> call save_goal.\nAfter a tool runs, confirm briefly what you saved, scheduled or cancelled.' : '',
+    mem ? `Memories about the user (use them naturally, do not list them back):\n${mem}` : '',
+    (prefs.agentTools && autoList) ? `Active automations:\n${autoList}` : '',
+    (prefs.agentTools && taskList) ? `Open tasks:\n${taskList}` : '',
+    (prefs.agentTools && goalList) ? `Active goals:\n${goalList}` : '',
+    (prefs.agentTools && connNames.length) ? `Connected app integrations: ${connNames.join(', ')}. Their tools are available; use them for the user's real email, tasks, sheets, calendar and drive.` : '',
     proj ? `Project (${proj.name})${proj.instructions ? ` instructions:\n${proj.instructions}` : ''}${fileText ? `\n\nProject files:\n${fileText.slice(0, 24000)}` : ''}` : '',
+    detail,
     prefs.systemPrompt ? prefs.systemPrompt : '',
   ].filter(Boolean).join('\n\n');
 }
 App.systemPrompt = systemPrompt;
+function parseMemoryItems(text) {
+  const s = String(text || '');
+  const candidates = [];
+  const a = s.indexOf('['), b = s.lastIndexOf(']');
+  if (a >= 0 && b > a) candidates.push(s.slice(a, b + 1));
+  const c = s.indexOf('{'), d = s.lastIndexOf('}');
+  if (c >= 0 && d > c) candidates.push(s.slice(c, d + 1));
+  for (const raw of candidates) {
+    try {
+      const v = JSON.parse(raw);
+      if (Array.isArray(v)) return v;
+      if (v && Array.isArray(v.memories)) return v.memories;
+      if (v && Array.isArray(v.items)) return v.items;
+    } catch (e) { /* try next */ }
+  }
+  return [];
+}
+async function autoMemory(c, msg, sel, userText) {
+  try {
+    if (prefs.autoMemory === false || !sel || !userText || !msg.content || msg.error || msg.stopped) return;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 25000);
+    let res;
+    try {
+      res = await streamChat(sel.provider, sel.model, [{ role: 'user', content: 'User message:\n' + String(userText).slice(0, 3000) + '\n\nAssistant reply:\n' + String(msg.content).slice(0, 2500) }], {
+        system: 'You extract long-term memory for a personal assistant. Return ONLY a JSON array with 0 to 3 items (no prose, no code fence). Save only durable facts the user stated: identity, location, work, preferences, people, projects, recurring schedules, goals. Never save questions, small talk, the assistant\'s own suggestions or sensitive secrets like passwords, card numbers or API keys. Each item: {"name":"short title, max 6 words","desc":"one clear sentence","category":"Preferences|Facts|Projects"}. If nothing is worth saving, return [].',
+        signal: ctl.signal,
+      });
+    } finally { clearTimeout(timer); }
+    const items = parseMemoryItems(res.text).filter(x => x && x.name && x.desc).slice(0, 3);
+    if (!items.length) return;
+    const list = App.db.memories;
+    const norm = s => String(s || '').toLowerCase().replace(/[\s\u200c]+/g, ' ').trim();
+    let added = 0;
+    for (const it of items) {
+      const name = String(it.name).trim().slice(0, 80), desc = String(it.desc).trim().slice(0, 400);
+      if (!name || !desc) continue;
+      const nd = norm(desc);
+      if (list.some(m => norm(m.name) === norm(name) || norm(m.desc) === nd || (nd.length > 12 && (norm(m.desc).includes(nd) || nd.includes(norm(m.desc)))))) continue;
+      const rawCat = String(it.category || '').toLowerCase();
+      const cat = rawCat === 'projects' || rawCat === 'project' || rawCat === 'work' ? 'Projects' : rawCat === 'preferences' || rawCat === 'preference' ? 'Preferences' : 'Facts';
+      list.unshift({ id: uid(), name, desc, category: cat, pinned: false, source: 'ai', createdAt: Date.now(), updatedAt: Date.now() });
+      added++;
+    }
+    if (!added) return;
+    if (list.length > 80) list.length = 80;
+    save(); logActivity('Memory saved by AI · ' + added + ' item' + (added > 1 ? 's' : ''));
+    if (App.page === 'memories') render();
+    toast(added > 1 ? added + ' memories saved' : 'Saved to Memories');
+  } catch (e) { /* best effort, never disturb the chat */ }
+}
+App.autoMemory = autoMemory;
 function saveSnapshot() { try { localStorage.setItem(App.STORE, JSON.stringify({ ...App.db, prefs })); } catch {} }
 
 async function send(text, att = []) {
@@ -437,6 +526,8 @@ async function runGeneration(c, msg, sel) {
   const startedAt = performance.now(); let ttft = 0;
   const useTools = !!prefs.agentTools && provider.kind !== 'gemini';
   const apiMsgs = buildApiMessages(c, idx);
+  const lastUser = c.messages.slice(0, idx).filter(m => m.role === 'user').slice(-1)[0];
+  const sysPrompt = systemPrompt(c, prefs.smartDetail ? detailNote(lastUser?.content) : '');
   const steps = [{ label: 'Thinking with ' + model, status: 'running' }];
   msg.steps = steps; msg.streamPhase = 'thinking';
   drawActive();
@@ -445,7 +536,7 @@ async function runGeneration(c, msg, sel) {
       let gotText = false;
       msg.streamPhase = 'thinking';
       const result = await streamChat(provider, model, apiMsgs, {
-        system: systemPrompt(c),
+        system: sysPrompt,
         tools: useTools ? TOOL_DEFS : undefined,
         signal: controller.signal,
         onReasoning: t => { msg.reasoning = (msg.reasoning || '') + t; scheduleDraw(); },
@@ -458,8 +549,8 @@ async function runGeneration(c, msg, sel) {
         steps.forEach(s => { if (s.status === 'running') s.status = 'done'; });
         apiMsgs.push({ role: 'assistant', content: result.text || '', toolCalls: result.toolCalls });
         for (const tc of result.toolCalls) {
-          const argHint = tc.args?.query || tc.args?.url || tc.args?.expression || '';
-          const step = { label: (TOOL_LABEL[tc.name] || tc.name) + (argHint ? ': ' + argHint : ''), status: 'running', tool: tc.name };
+          const argHint = tc.args?.query || tc.args?.url || tc.args?.name || tc.args?.expression || tc.args?.prompt || '';
+          const step = { label: App.toolLabel(tc.name) + (argHint ? ': ' + String(argHint).slice(0, 80) : ''), status: 'running', tool: tc.name };
           steps.push(step); msg.streamPhase = 'thinking'; App.setMood?.('work'); scheduleDraw();
           const t0 = performance.now();
           let output;
@@ -513,9 +604,9 @@ async function runGeneration(c, msg, sel) {
       paint(); updateComposer();
     }
     App.setMood?.(msg.error ? 'error' : msg.stopped ? 'wow' : 'happy', msg.error ? 2800 : 1900);
+    if (!msg.error && !msg.stopped && prefs.autoMemory !== false) autoMemory(c, msg, sel, lastUser?.content || '');
   }
 }
-function result_model() { return ''; }
 App.chat.runGeneration = runGeneration;
 
 /* ---------- chat actions ---------- */
@@ -557,7 +648,7 @@ App.actions.setchatproj = ([cid, pid]) => {
 App.actions.renamechat = ([id]) => {
   const c = App.db.chats.find(x => x.id === id); if (!c) return;
   openSheet('Rename chat', `<form id="rnForm"><label>Name<input id="rnName" maxlength="80" value="${esc(c.name)}" autocomplete="off"></label></form>`,
-    { foot: `${B('close', 'Cancel', '', 'soft')}<button class="primary" type="button" id="rnSave">Save</button>`, after(el) { el.querySelector('#rnName').focus(); el.querySelector('#rnSave').onclick = () => { const v = el.querySelector('#rnName').value.trim(); if (!v) return toast('Enter a name'); c.name = v; save(); closeSheet(); render(); if (dlg.classList.contains('drawer')) {} }; } });
+    { foot: `${B('close', 'Cancel', '', 'soft')}<button class="primary" type="button" id="rnSave">Save</button>`, after(el) { el.querySelector('#rnName').focus(); el.querySelector('#rnSave').onclick = () => { const v = el.querySelector('#rnName').value.trim(); if (!v) return toast('Enter a name'); c.name = v; save(); closeSheet(); render(); }; } });
 };
 App.actions.pinchat = ([id]) => { const c = App.db.chats.find(x => x.id === id); if (!c) return; c.pinned = !c.pinned; save(); closeSheet(); toast(c.pinned ? 'Pinned' : 'Unpinned'); openDrawerRefresh(); };
 App.actions.dupchat = ([id]) => {
@@ -581,11 +672,30 @@ App.actions.delchat = ([id]) => {
     save(); closeSheet(); go('Chat'); toast('Chat deleted');
   }, 'Delete');
 };
-function openDrawerRefresh() { if (dlg.open && dlg.querySelector('.drawer')) { closeSheet(); App.openDrawer(); } }
+function openDrawerRefresh() { if (dlg.open && dlg.querySelector('.drawer')) App.openDrawer(); }
 
 App.actions.copy = ([i]) => { const c = currentChat(); const m = c.messages[+i]; if (m) copyText(fullText(m)); };
 App.actions.share = ([i]) => { const c = currentChat(); const m = c.messages[+i]; if (m) shareText(fullText(m), c.name); };
-App.actions.copycode = ([], full) => { const b = document.activeElement; };
+App.actions.copyuser = ([i]) => { const c = currentChat(); const m = c.messages[+i]; if (m) copyText(fullText(m)); };
+App.actions.editmsg = ([i]) => {
+  if (App.active) return toast('Stop the current response first');
+  const c = currentChat(); const idx = +i; const m = c.messages[idx];
+  if (!m || m.role !== 'user') return;
+  openSheet('Edit message', `<textarea id="emText" rows="5" dir="auto" style="width:100%;resize:vertical">${esc(m.content || '')}</textarea><p class="hint" style="margin-top:8px">Messages after this one will be removed and the answer will be written again.</p>`,
+    { foot: `${B('close', 'Cancel', '', 'soft')}<button class="primary grow" type="button" id="emSend">Save and resend</button>`, after(el) { const ta = el.querySelector('#emText'); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); el.querySelector('#emSend').onclick = () => { const v = ta.value.trim(); if (!v) return toast('Enter a message'); editAndResend(c, idx, v); }; },
+    });
+};
+function editAndResend(c, idx, text) {
+  const sel = modelSelection(); if (!sel) { closeSheet(); return toast('Add a model provider first'); }
+  if (App.active) { closeSheet(); return toast('Stop the current response first'); }
+  const m = c.messages[idx]; if (!m) return;
+  m.content = text; m.editedAt = Date.now();
+  c.messages.splice(idx + 1);
+  const assistant = { id: uid(), role: 'assistant', content: '', reasoning: '', steps: [], model: sel.model, provider: sel.provider.name, ts: Date.now(), streaming: true, streamPhase: 'thinking' };
+  c.messages.push(assistant); c.updatedAt = Date.now();
+  save(); go('Chat');
+  runGeneration(c, assistant, sel);
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-do=copycode]');
   if (b) { try { copyText(decodeURIComponent(b.dataset.code || '')); } catch {} }

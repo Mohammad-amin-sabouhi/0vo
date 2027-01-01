@@ -132,7 +132,7 @@ const goalsCfg = {
     if (filter === 'Active') items = items.filter(x => !x.done); if (filter === 'Completed') items = items.filter(x => x.done);
     items = sortItems(items, x => x);
     if (!items.length) return { rows: '', text: q || filter !== 'All' ? 'No goals match.' : 'No goals yet. Add one and break it into steps.' };
-    return { rows: `<div class="records goals">${items.map(x => { const pr = goalProgress(x); return `<article class="record ${x.done ? 'done' : ''}"><button class="read" data-do="goal:edit:${x.id}"><span class="mark">${icon('check')}</span><span class="grow"><em>${esc(x.done ? 'Completed' : (x.priority || 'Medium') + ' priority')} · Due ${esc(fmtDate(x.due))}</em><strong>${esc(x.name)}</strong>${x.desc ? `<span class="desc">${esc(x.desc)}</span>` : ''}<div class="progress"><i style="width:${pr}%"></i></div><small>${pr}% complete · ${x.tasks.filter(t => t.done).length}/${x.tasks.length} steps</small></span></button><div class="options">${I('goal:toggle:' + x.id, 'check', x.done ? 'Reopen' : 'Complete')}${I('goal:del:' + x.id, 'trash', 'Delete')}</div></article>`; }).join('')}</div>` };
+    return { rows: `<div class="records goals">${items.map(x => { const pr = goalProgress(x); const steps = x.tasks || []; return `<article class="record ${x.done ? 'done' : ''}"><button class="read" data-do="goal:edit:${x.id}"><span class="mark">${icon('check')}</span><span class="grow"><em>${esc(x.done ? 'Completed' : (x.priority || 'Medium') + ' priority')} · Due ${esc(fmtDate(x.due))}</em><strong>${esc(x.name)}</strong>${x.desc ? `<span class="desc">${esc(x.desc)}</span>` : ''}<div class="progress"><i style="width:${pr}%"></i></div><small>${pr}% complete · ${steps.filter(t => t.done).length}/${steps.length} steps</small></span></button><div class="options">${I('goal:toggle:' + x.id, 'check', x.done ? 'Reopen' : 'Complete')}${I('goal:del:' + x.id, 'trash', 'Delete')}</div></article>`; }).join('')}</div>` };
   },
 };
 App.pages.Goals = listPage(goalsCfg);
@@ -168,20 +168,20 @@ App.actions.goal = ([sub, id]) => {
   if (sub === 'new') goalSheet(null);
   else if (sub === 'edit' && x) goalSheet(x);
 };
-App.actions['goal:toggle'] = ([id]) => { const g = App.db.goals.find(i => i.id === id); if (!g) return; g.done = !g.done; g.tasks.forEach(t => t.done = g.done); g.updatedAt = Date.now(); save(); render(); toast(g.done ? 'Goal completed' : 'Goal reopened'); };
+App.actions['goal:toggle'] = ([id]) => { const g = App.db.goals.find(i => i.id === id); if (!g) return; g.done = !g.done; (g.tasks || []).forEach(t => t.done = g.done); g.updatedAt = Date.now(); save(); render(); toast(g.done ? 'Goal completed' : 'Goal reopened'); };
 App.actions['goal:del'] = ([id]) => { confirmSheet('Delete goal?', 'The goal and its steps will be removed.', () => { App.db.goals = App.db.goals.filter(i => i.id !== id); save(); closeSheet(); render(); toast('Deleted'); }, 'Delete'); };
 
 /* ---------- Memories ---------- */
 const memoriesCfg = {
   title: 'Memories', add: 'mem:new', addLabel: 'New memory', back: 'tools',
-  intro: 'Facts and preferences that are shared with the model in every chat.',
+  intro: 'Your assistant remembers these facts and preferences in every chat. 0vo saves important facts on its own; you can edit or delete any of them.',
   filters: ['Pinned', 'Preferences', 'Facts', 'Projects'],
   build(q, filter) {
     let items = App.db.memories.filter(x => matchQ([x.name, x.desc, x.category].join(' '), q));
     if (filter === 'Pinned') items = items.filter(x => x.pinned); else if (['Preferences', 'Facts', 'Projects'].includes(filter)) items = items.filter(x => x.category === filter);
     items = sortItems(items, x => x).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-    if (!items.length) return { rows: '', text: q ? 'No memories match.' : 'No memories yet. Add preferences, facts and project context.' };
-    return { rows: `<div class="records memories">${items.map(x => `<article class="record"><button class="read" data-do="mem:edit:${x.id}"><span class="grow"><em>${esc(x.category || 'Fact')}</em><strong>${esc(x.name)}</strong>${x.desc ? `<span class="desc">${esc(x.desc)}</span>` : ''}<small>${esc(fmtDate(x.createdAt))}</small></span></button><div class="options">${I('mem:pin:' + x.id, 'pin', 'Pin', x.pinned ? 'active' : '')}${I('mem:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
+    if (!items.length) return { rows: '', text: q ? 'No memories match.' : 'No memories yet. 0vo will add important facts after a chat, or tap New memory.' };
+    return { rows: `<div class="records memories">${items.map(x => `<article class="record"><button class="read" data-do="mem:edit:${x.id}"><span class="grow"><em>${esc(x.category || 'Facts')}${x.source === 'ai' ? ' · <span class="aiTag">AI</span>' : ''}</em><strong>${esc(x.name)}</strong>${x.desc ? `<span class="desc">${esc(x.desc)}</span>` : ''}<small>${esc(fmtDate(x.createdAt))}</small></span></button><div class="options">${I('mem:pin:' + x.id, 'pin', 'Pin', x.pinned ? 'active' : '')}${I('mem:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
   },
 };
 App.pages.memories = listPage(memoriesCfg);
@@ -190,7 +190,7 @@ App.actions.mem = ([sub, id]) => {
   if (sub === 'new' || sub === 'edit') {
     const m = x || { name: '', desc: '', category: 'Facts', pinned: false };
     openSheet(x ? 'Edit memory' : 'New memory', nlInput('mmName', 'Title', m.name, 'e.g. Prefer short answers') + areaInput('mmDesc', 'Detail', m.desc, 3) + `<label>Category<select id="mmCat">${['Preferences', 'Facts', 'Projects'].map(c => opt(c, c, m.category)).join('')}</select></label><label class="checkboxRow"><input id="mmPin" type="checkbox" ${m.pinned ? 'checked' : ''}>Pin this memory</label><p class="hint">Memories are shared with the model in every chat. You can turn this off in Settings → Chat.</p>`,
-      { foot: `${x ? B('mem:del:' + id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="mmSave">Save memory</button>`, after(el) { el.querySelector('#mmName').focus(); el.querySelector('#mmSave').onclick = () => { const name = el.querySelector('#mmName').value.trim(); if (!name) return toast('Enter a title'); upsert(App.db.memories, { id: x?.id || uid(), name, desc: el.querySelector('#mmDesc').value.trim(), category: el.querySelector('#mmCat').value, pinned: el.querySelector('#mmPin').checked, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Memory saved'); }; } });
+      { foot: `${x ? B('mem:del:' + id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="mmSave">Save memory</button>`, after(el) { el.querySelector('#mmName').focus(); el.querySelector('#mmSave').onclick = () => { const name = el.querySelector('#mmName').value.trim(); if (!name) return toast('Enter a title'); upsert(App.db.memories, { id: x?.id || uid(), name, desc: el.querySelector('#mmDesc').value.trim(), category: el.querySelector('#mmCat').value, pinned: el.querySelector('#mmPin').checked, source: x?.source || 'you', createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Memory saved'); }; } });
   }
 };
 App.actions['mem:pin'] = ([id]) => { const m = App.db.memories.find(i => i.id === id); if (!m) return; m.pinned = !m.pinned; save(); render(); };
@@ -247,26 +247,27 @@ App.actions['proj:del'] = ([id]) => { confirmSheet('Delete project?', 'Linked ch
 
 /* ---------- Automations ---------- */
 const AUTO_TRIGGERS = [
-  ['Manual', 'Manual only'], ['Daily', 'Daily when 0vo opens'], ['Every 6 hours', 'Every 6 hours when 0vo opens'], ['Every 12 hours', 'Every 12 hours when 0vo opens'],
+  ['Manual', 'Manual only'], ['Daily', 'Daily'], ['Every 6 hours', 'Every 6 hours when 0vo opens'], ['Every 12 hours', 'Every 12 hours when 0vo opens'],
 ];
 const AUTO_LABEL = Object.fromEntries(AUTO_TRIGGERS);
+const describeAuto = a => (AUTO_LABEL[a.trigger] || a.trigger || 'Manual') + (a.trigger === 'Daily' && a.time ? ' at ' + a.time : '');
 const autoCfg = {
   title: 'Automation', add: 'auto:new', addLabel: 'New automation', back: 'tools',
-  intro: 'Run a saved prompt in a new chat. Scheduled automations run when you open 0vo and their interval is due.',
+  intro: 'Run a saved prompt in a new chat. Daily and timed automations run while 0vo is open and the time is due. Ask in chat to create or cancel one.',
   build(q) {
     let items = App.db.automations.filter(x => matchQ([x.name, x.prompt].join(' '), q));
     items = sortItems(items, x => x);
     if (!items.length) return { rows: '', text: q ? 'No automations match.' : 'No automations yet. Save a prompt you run often, or schedule a daily briefing.' };
-    return { rows: `<div class="records automation">${items.map(x => `<article class="record"><button class="read" data-do="auto:edit:${x.id}"><span class="mark t1">${icon('bolt')}</span><span class="grow"><em>${x.enabled ? 'Enabled' : 'Disabled'} · ${esc(AUTO_LABEL[x.trigger] || x.trigger || 'Manual')}</em><strong>${esc(x.name)}</strong><span class="desc">${esc(x.prompt || '')}</span><small>${x.lastRun ? 'Last run ' + esc(fmtRelative(x.lastRun)) : 'Never run'}</small></span></button><div class="options">${I('auto:run:' + x.id, 'play', 'Run now')}${I('auto:toggle:' + x.id, 'pause', x.enabled ? 'Disable' : 'Enable')}${I('auto:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
+    return { rows: `<div class="records automation">${items.map(x => `<article class="record"><button class="read" data-do="auto:edit:${x.id}"><span class="mark t1">${icon('bolt')}</span><span class="grow"><em>${x.enabled ? 'Enabled' : 'Disabled'} · ${esc(describeAuto(x))}</em><strong>${esc(x.name)}</strong><span class="desc">${esc(x.prompt || '')}</span><small>${x.lastRun ? 'Last run ' + esc(fmtRelative(x.lastRun)) : 'Never run'}</small></span></button><div class="options">${I('auto:run:' + x.id, 'play', 'Run now')}${I('auto:toggle:' + x.id, 'pause', x.enabled ? 'Disable' : 'Enable')}${I('auto:del:' + x.id, 'trash', 'Delete')}</div></article>`).join('')}</div>` };
   },
 };
 App.pages.automation = listPage(autoCfg);
 App.actions.auto = ([sub, id]) => {
   const x = App.db.automations.find(i => i.id === id);
   if (sub === 'new' || sub === 'edit') {
-    const a = x || { name: '', prompt: '', trigger: 'Manual', enabled: true };
-    openSheet(x ? 'Edit automation' : 'New automation', nlInput('auName', 'Name', a.name, 'e.g. Morning briefing') + areaInput('auPrompt', 'Prompt', a.prompt, 4, 'What should the assistant do?') + `<label>Trigger<select id="auTrig">${AUTO_TRIGGERS.map(([v, l]) => opt(v, l, a.trigger)).join('')}</select></label><label class="checkboxRow"><input id="auEnabled" type="checkbox" ${a.enabled ? 'checked' : ''}>Enabled</label><p class="hint">Tap the play button on the card to run an automation now. It starts a new chat with your prompt and uses your chat model.</p>`,
-      { foot: `${x ? B('auto:del:' + x.id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="auSave">Save automation</button>`, after(el) { el.querySelector('#auName').focus(); el.querySelector('#auSave').onclick = () => { const name = el.querySelector('#auName').value.trim(), prompt = el.querySelector('#auPrompt').value.trim(); if (!name || !prompt) return toast('Enter a name and a prompt'); upsert(App.db.automations, { id: x?.id || uid(), name, prompt, trigger: el.querySelector('#auTrig').value, enabled: el.querySelector('#auEnabled').checked, lastRun: x?.lastRun || 0, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Automation saved'); }; } });
+    const a = x || { name: '', prompt: '', trigger: 'Manual', time: '', enabled: true };
+    openSheet(x ? 'Edit automation' : 'New automation', nlInput('auName', 'Name', a.name, 'e.g. Morning briefing') + areaInput('auPrompt', 'Prompt', a.prompt, 4, 'What should the assistant do?') + `<label>Trigger<select id="auTrig">${AUTO_TRIGGERS.map(([v, l]) => opt(v, l, a.trigger)).join('')}</select></label><label>Time for daily runs (optional)<input id="auTime" type="time" value="${esc(a.time || '')}"></label><label class="checkboxRow"><input id="auEnabled" type="checkbox" ${a.enabled ? 'checked' : ''}>Enabled</label><p class="hint">Daily runs once a day: at the set time if 0vo is open, or next time you open it. Tap the play button on the card to run it now.</p>`,
+      { foot: `${x ? B('auto:del:' + x.id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="auSave">Save automation</button>`, after(el) { el.querySelector('#auName').focus(); el.querySelector('#auSave').onclick = () => { const name = el.querySelector('#auName').value.trim(), prompt = el.querySelector('#auPrompt').value.trim(); if (!name || !prompt) return toast('Enter a name and a prompt'); const trig = el.querySelector('#auTrig').value; upsert(App.db.automations, { id: x?.id || uid(), name, prompt, trigger: trig, time: trig === 'Daily' ? el.querySelector('#auTime').value : '', enabled: el.querySelector('#auEnabled').checked, lastRun: x?.lastRun || 0, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() }); save(); closeSheet(); render(); toast('Automation saved'); }; } });
   }
 };
 App.actions['auto:run'] = ([id]) => runAutomation(id);
@@ -288,21 +289,102 @@ App.runAutomation = runAutomation;
 function automationDue(a) {
   if (!a.enabled || !a.trigger || a.trigger === 'Manual') return false;
   if (!a.lastRun) return true;
-  if (a.trigger === 'Daily') return new Date(a.lastRun).toLocaleDateString('sv-SE') !== todayISO();
+  if (a.trigger === 'Daily') {
+    const ranToday = new Date(a.lastRun).toLocaleDateString('sv-SE') === todayISO();
+    if (ranToday) return false;
+    if (!a.time) return true;
+    const now = new Date();
+    return now.getHours() * 60 + now.getMinutes() >= (+a.time.split(':')[0]) * 60 + (+a.time.split(':')[1] || 0);
+  }
   const every = a.trigger === 'Every 6 hours' ? 6 * 3600e3 : a.trigger === 'Every 12 hours' ? 12 * 3600e3 : 0;
   return every > 0 && Date.now() - a.lastRun >= every;
 }
+App.automationDue = automationDue;
+function refreshRepeatTasks() {
+  const today = todayISO();
+  let changed = false;
+  for (const t of App.db.tasks || []) {
+    if (!t.repeat || t.repeat === 'none') continue;
+    if (t.done && t.due && t.due <= today) { t.done = false; changed = true; }
+    if (t.done && !t.due && t.lastDone && new Date(t.lastDone).toLocaleDateString('sv-SE') !== today) { t.done = false; changed = true; }
+  }
+  if (changed) save();
+  return changed;
+}
+App.refreshRepeatTasks = refreshRepeatTasks;
 App.runDueAutomations = () => {
+  refreshRepeatTasks();
   for (const a of App.db.automations) if (automationDue(a)) { runAutomation(a.id, true); break; }
 };
 App.runDailyAutomations = App.runDueAutomations;
+setInterval(() => { if (document.hidden || document.querySelector('dialog[open]')) return; refreshRepeatTasks(); App.runDueAutomations(); }, 60000);
+
+/* ---------- Tasks ---------- */
+const taskMeta = t => { const over = !t.done && t.due && t.due < todayISO(); const parts = []; if (t.due) parts.push((over ? 'Overdue · ' : t.done ? '' : 'Due ') + fmtDate(t.due)); if (t.repeat && t.repeat !== 'none') parts.push(t.repeat === 'daily' ? 'Every day' : 'Every week'); return { over, text: parts.filter(Boolean).join(' · ') || 'No due date' }; };
+function taskSheet(x) {
+  const t = x || { name: '', due: '', repeat: 'none', note: '', done: false };
+  const body = nlInput('tkName', 'Task', t.name, 'e.g. Send the weekly report') +
+    `<div class="setupGrid"><label>Due date<input id="tkDue" type="date" value="${esc(t.due || '')}"></label><label>Repeat<select id="tkRepeat">${opt('none', 'Does not repeat', t.repeat || 'none')}${opt('daily', 'Every day', t.repeat || 'none')}${opt('weekly', 'Every week', t.repeat || 'none')}</select></label></div>` +
+    areaInput('tkNote', 'Note (optional)', t.note || '', 2) +
+    `<p class="hint">Repeating tasks come back on their own. To run a daily prompt in a new chat, use Automation.</p>`;
+  openSheet(x ? 'Edit task' : 'New task', body, {
+    foot: `${x ? B('task:del:' + x.id, 'Delete', 'trash', 'danger') : ''}<button class="primary grow" type="button" id="tkSave">Save task</button>`,
+    after(el) {
+      el.querySelector('#tkName').focus();
+      el.querySelector('#tkSave').onclick = () => {
+        const name = el.querySelector('#tkName').value.trim(); if (!name) return toast('Enter a task name');
+        const rep = el.querySelector('#tkRepeat').value; let due = el.querySelector('#tkDue').value;
+        if (!due && rep !== 'none') due = todayISO();
+        upsert(App.db.tasks, { id: x?.id || uid(), name, due, repeat: rep, note: el.querySelector('#tkNote').value.trim(), done: x?.done || false, lastDone: x?.lastDone || 0, createdAt: x?.createdAt || Date.now(), updatedAt: Date.now() });
+        save(); closeSheet(); render(); toast('Task saved');
+      };
+    },
+  });
+}
+function finishTask(t) {
+  if (t.repeat && t.repeat !== 'none') {
+    const d = new Date(); d.setDate(d.getDate() + (t.repeat === 'daily' ? 1 : 7));
+    t.due = d.toLocaleDateString('sv-SE'); t.done = true;
+  } else t.done = true;
+  t.lastDone = Date.now(); t.updatedAt = Date.now();
+  return t.repeat && t.repeat !== 'none' ? `Done. Next on ${t.due}.` : 'Done.';
+}
+App.finishTask = finishTask;
+const tasksCfg = {
+  title: 'Tasks', add: 'task:new', addLabel: 'New task', back: 'tools', filters: ['Open', 'Done', 'Repeating'],
+  intro: 'Small things to do. Ask 0vo in chat to add or complete a task. Repeating tasks come back on their own.',
+  build(q, filter) {
+    let items = App.db.tasks.filter(x => matchQ([x.name, x.note].join(' '), q));
+    if (filter === 'Open') items = items.filter(x => !x.done);
+    if (filter === 'Done') items = items.filter(x => x.done);
+    if (filter === 'Repeating') items = items.filter(x => x.repeat && x.repeat !== 'none');
+    items = items.sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9999-12-31').localeCompare(String(b.due || '9999-12-31')) || (b.createdAt || 0) - (a.createdAt || 0));
+    if (!items.length) return { rows: '', text: q || filter !== 'All' ? 'No tasks match.' : 'No tasks yet. Add one, or ask 0vo in chat.' };
+    return { rows: `<div class="records tasks">${items.map(x => { const m = taskMeta(x); return `<article class="record task ${x.done ? 'done' : ''}"><button class="read" data-do="task:edit:${x.id}"><span class="mark ${x.done ? 'tDone' : 'tTask'}">${icon(x.done ? 'check' : 'time')}</span><span class="grow"><em class="${m.over ? 'over' : ''}">${esc(m.text)}</em><strong class="${x.done ? 'mut' : ''}">${esc(x.name)}</strong>${x.note ? `<span class="desc">${esc(x.note)}</span>` : ''}</span></button><div class="options">${I('task:toggle:' + x.id, 'check', x.done ? 'Reopen' : 'Complete', x.done ? 'active' : '')}${I('task:del:' + x.id, 'trash', 'Delete')}</div></article>`; }).join('')}</div>` };
+  },
+};
+App.pages.tasks = listPage(tasksCfg);
+App.actions.task = ([sub, id]) => { const x = App.db.tasks.find(i => i.id === id); if (sub === 'new') taskSheet(null); else if (sub === 'edit' && x) taskSheet(x); };
+App.actions['task:toggle'] = ([id]) => {
+  const t = App.db.tasks.find(i => i.id === id); if (!t) return;
+  if (t.done) { t.done = false; if (t.repeat && t.repeat !== 'none' && t.due && t.due > todayISO()) t.due = todayISO(); t.updatedAt = Date.now(); }
+  else finishTask(t);
+  save(); render();
+};
+App.actions['task:del'] = ([id]) => { confirmSheet('Delete task?', 'This cannot be undone.', () => { App.db.tasks = App.db.tasks.filter(i => i.id !== id); save(); closeSheet(); render(); toast('Deleted'); }, 'Delete'); };
 
 /* ---------- Upcoming & Activity ---------- */
 App.pages.upcoming = {
   render() {
+    refreshRepeatTasks();
+    const today = todayISO();
+    const tasks = App.db.tasks.filter(t => !t.done).sort((a, b) => String(a.due || '9999-12-31').localeCompare(String(b.due || '9999-12-31')));
     const goals = App.db.goals.filter(g => !g.done).sort((a, b) => String(a.due).localeCompare(String(b.due)));
-    main.innerHTML = `<section><div class="bar"><div class="row" style="gap:6px"><button class="icon" type="button" data-do="go:tools" aria-label="Back">${icon('back')}</button><h1>Upcoming</h1></div></div>
-      ${goals.length ? goals.map(g => `<div class="card" style="border:1px solid var(--line);border-radius:18px;padding:15px;margin:10px 0;background:var(--lift)"><b style="font-size:12px;color:var(--mut)">Due ${esc(fmtDate(g.due))} · ${esc(g.priority || 'Medium')}</b>${B('goal:edit:' + g.id, g.name, 'Upcoming', 'full')}<small>${esc(g.tasks.filter(t => !t.done).map(t => t.name).join(' · ') || 'No open steps')}</small></div>`).join('') : emptyPage('All caught up', 'No open goals with due dates.', B('go:goals', 'Open Goals', 'Goals', 'soft'))}</section>`;
+    main.innerHTML = `<section class="narrow"><div class="bar"><div class="row" style="gap:6px"><button class="icon" type="button" data-do="go:tools" aria-label="Back">${icon('back')}</button><h1>Upcoming</h1></div><div class="headActions">${I('task:new', 'plus', 'New task')}</div></div>
+      ${!tasks.length && !goals.length ? emptyPage('All caught up', 'No open tasks or goals with due dates.', B('task:new', 'New task', 'plus', 'soft')) : ''}
+      ${tasks.length ? `<h4 class="groupTitle">Tasks<span class="badge">${tasks.length}</span></h4><div class="records tasks">${tasks.map(t => { const m = taskMeta(t); return `<article class="record task"><button class="read" data-do="task:edit:${t.id}"><span class="mark tTask">${icon('time')}</span><span class="grow"><em class="${m.over ? 'over' : ''}">${esc(m.text)}</em><strong>${esc(t.name)}</strong>${t.note ? `<span class="desc">${esc(t.note)}</span>` : ''}</span></button><div class="options">${I('task:toggle:' + t.id, 'check', 'Complete')}</div></article>`; }).join('')}</div>` : ''}
+      ${goals.length ? `<h4 class="groupTitle">Goals<span class="badge">${goals.length}</span></h4>${goals.map(g => `<div class="card" style="border:1px solid var(--line);border-radius:18px;padding:15px;margin:10px 0;background:var(--lift)"><b style="font-size:12px;color:var(--mut)">Due ${esc(fmtDate(g.due))} · ${esc(g.priority || 'Medium')}</b>${B('goal:edit:' + g.id, g.name, 'Upcoming', 'full')}<small>${esc((g.tasks || []).filter(t => !t.done).map(t => t.name).join(' · ') || 'No open steps')}</small></div>`).join('')}` : ''}
+      ${tasks.length && !goals.length ? `<div class="row" style="margin-top:12px">${B('go:goals', 'Open Goals', 'Goals', 'soft grow')}</div>` : ''}</section>`;
     paint();
   },
 };
@@ -320,14 +402,19 @@ const toolGroups = [
   ['AI', [['providers', 'Model Providers', 'API keys, providers and models', 'key']]],
   ['Workspace', [
     ['projects', 'Projects', 'Shared context for chats and files', 'Projects'],
-    ['memories', 'Memories', 'Facts the assistant remembers', 'Memories'],
+    ['memories', 'Memories', 'What your assistant remembers', 'Memories'],
+    ['tasks', 'Tasks', 'To-dos with due dates and repeats', 'check'],
     ['automation', 'Automation', 'Run saved prompts as new chats', 'bolt'],
-    ['upcoming', 'Upcoming', 'Open goals by due date', 'Upcoming'],
+    ['goals', 'Goals', 'Track outcomes with steps', 'Goals'],
+    ['upcoming', 'Upcoming', 'Open tasks and goals by due date', 'Upcoming'],
     ['activity', 'Recent Activity', 'What you did in 0vo', 'time'],
   ]],
   ['Assistant', [
     ['appearance', 'Assistant Appearance', `${prefs.name || 'Ovo'} · ${prefs.expression || 'idle'}`, 'person'],
     ['__call', 'Voice call', 'Talk to your agent with real speech', 'Call'],
+  ]],
+  ['Connect', [
+    ['connections', 'Connections', 'Gmail, Google Tasks, Sheets, Calendar and Drive', 'web'],
   ]],
   ['App', [
     ['update', 'App Updates', 'Check GitHub releases and install a new version', 'download'],
@@ -342,8 +429,97 @@ App.pages.Tools = {
     main.innerHTML = `<section class="narrow"><div class="bar"><h1>Tools</h1><div class="headActions">${I('search', 'search', 'Search')}</div></div>
       <p class="mut">Your agent, your keys, your data. Everything runs directly from this device.</p>
       ${toolGroups.map(([group, items]) => `<h4 class="groupTitle">${group}${group === 'AI' ? `<span class="badge">${configured ? configured + ' provider' + (configured > 1 ? 's' : '') : 'Not configured'}</span>` : ''}</h4><div class="settingsGroup">${items.map(([k, title, sub, ic]) => `<button type="button" data-do="${k === '__call' ? 'call' : 'go:' + k}"><span class="symbol">${icon(ic)}</span><span class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`).join('')}</div>`).join('')}
-      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.3.0')}</p></section>`;
+      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.4.0')}</p></section>`;
     paint();
   },
+};
+
+/* ---------- AI tool runners for workspace ---------- */
+const norm = s => String(s || '').toLowerCase().replace(/[\s\u200c]+/g, ' ').trim();
+const rerenderIf = names => { if (names.includes(App.page) && !document.querySelector('dialog[open]')) render(); };
+const TR = App.toolRunners = App.toolRunners || {};
+const MEM_CATS = ['Preferences', 'Facts', 'Projects'];
+const memCat = c => MEM_CATS.includes(c) ? c : /^pref/i.test(c || '') ? 'Preferences' : /^proj/i.test(c || '') ? 'Projects' : 'Facts';
+TR.save_memory = ({ name, desc, category, pinned }) => {
+  name = String(name || '').trim().slice(0, 80); desc = String(desc || '').trim().slice(0, 400);
+  if (!name && !desc) return 'Nothing saved: name or desc is required.';
+  if (!name) name = desc.slice(0, 40);
+  const cat = memCat(category), list = App.db.memories;
+  const dup = list.find(m => norm(m.name) === norm(name) || (desc && norm(m.desc) === norm(desc)));
+  if (dup) { dup.desc = desc || dup.desc; dup.category = cat; dup.updatedAt = Date.now(); save(); rerenderIf(['memories']); return `Updated memory: ${dup.name}.`; }
+  list.unshift({ id: uid(), name, desc, category: cat, pinned: !!pinned, source: 'ai', createdAt: Date.now(), updatedAt: Date.now() });
+  if (list.length > 80) list.length = 80;
+  save(); logActivity('Memory saved by AI · ' + name); rerenderIf(['memories']);
+  return `Saved memory: ${name}.`;
+};
+TR.create_automation = ({ name, prompt, trigger, time }) => {
+  name = String(name || '').trim().slice(0, 80); prompt = String(prompt || '').trim();
+  if (!name && !prompt) return 'Automation needs a name and a prompt.';
+  if (!prompt) prompt = name; if (!name) name = prompt.slice(0, 40);
+  const raw = String(trigger || '').toLowerCase();
+  const trig = /manual|once|now|دستی/.test(raw) ? 'Manual' : /6/.test(raw) ? 'Every 6 hours' : /12/.test(raw) ? 'Every 12 hours' : /daily|every day|day|روز/.test(raw) || !raw ? 'Daily' : 'Manual';
+  let t = ''; const m = /^(\d{1,2})[:.](\d{2})$/.exec(String(time || '').trim());
+  if (m && +m[1] < 24 && +m[2] < 60) t = String(+m[1]).padStart(2, '0') + ':' + m[2];
+  const dup = App.db.automations.find(x => norm(x.name) === norm(name));
+  if (dup) { Object.assign(dup, { prompt, trigger: trig, time: trig === 'Daily' ? t : '', enabled: true, updatedAt: Date.now() }); save(); rerenderIf(['automation']); return `Updated automation "${dup.name}" (${describeAuto(dup)}).`; }
+  const a = { id: uid(), name, prompt, trigger: trig, time: trig === 'Daily' ? t : '', enabled: true, lastRun: 0, createdAt: Date.now(), updatedAt: Date.now() };
+  App.db.automations.unshift(a); save(); logActivity('Automation created by AI · ' + name); rerenderIf(['automation']);
+  return `Created automation "${name}" (${describeAuto(a)}). It runs in a new chat automatically.`;
+};
+TR.cancel_automation = ({ name, query, remove }) => {
+  const q = norm(name || query || ''); const list = App.db.automations;
+  if (!q) return 'Automation name is required. Existing: ' + (list.map(a => a.name).join(', ') || 'none') + '.';
+  let matches = list.filter(a => norm(a.name) === q);
+  if (!matches.length) matches = list.filter(a => { const n = norm(a.name); return n && (n.includes(q) || q.includes(n) || norm(a.prompt).includes(q)); });
+  if (!matches.length) { const words = q.split(' ').filter(w => w.length > 2); matches = list.filter(a => words.some(w => norm(a.name + ' ' + a.prompt).includes(w))); }
+  if (!matches.length) return `No automation matches "${name}". Existing: ${list.map(a => a.name).join(', ') || 'none'}.`;
+  if (matches.length > 1) return `Several automations match: ${matches.map(a => a.name).join(', ')}. Nothing changed. Call cancel_automation again with the exact name.`;
+  const a = matches[0];
+  if (remove === true) { App.db.automations = list.filter(x => x.id !== a.id); save(); rerenderIf(['automation']); return `Deleted automation "${a.name}".`; }
+  a.enabled = false; a.updatedAt = Date.now(); save(); rerenderIf(['automation']); logActivity('Automation cancelled by AI · ' + a.name);
+  return `Cancelled automation "${a.name}" (${describeAuto(a)}). It will not run again.`;
+};
+TR.list_automations = () => App.db.automations.length ? App.db.automations.map(a => `- ${a.name} · ${a.enabled ? 'enabled' : 'disabled'} · ${describeAuto(a)}${a.lastRun ? ' · last run ' + new Date(a.lastRun).toLocaleString() : ' · never run'}`).join('\n') : 'No automations yet.';
+TR.add_task = ({ name, due, repeat, note }) => {
+  name = String(name || '').trim().slice(0, 120); if (!name) return 'Task needs a name.';
+  const rawRep = String(repeat || '').toLowerCase();
+  const rep = ['none', 'daily', 'weekly'].includes(rawRep) ? rawRep : /daily|every ?day|هر روز|روزانه/.test(rawRep + ' ' + name) ? 'daily' : /weekly|every ?week|هر هفته|هفتگی/.test(rawRep + ' ' + name) ? 'weekly' : 'none';
+  let d = /^\d{4}-\d{2}-\d{2}$/.test(String(due || '')) ? due : '';
+  if (!d && rep !== 'none') d = todayISO();
+  const nte = String(note || '').trim().slice(0, 300);
+  const dup = App.db.tasks.find(x => !x.done && norm(x.name) === norm(name));
+  if (dup) { Object.assign(dup, { due: d || dup.due, repeat: rep, note: nte || dup.note, updatedAt: Date.now() }); save(); rerenderIf(['tasks', 'upcoming']); return `Updated task "${dup.name}"${dup.due ? ' (due ' + dup.due + ')' : ''}${dup.repeat !== 'none' ? ', repeats ' + dup.repeat : ''}.`; }
+  const t = { id: uid(), name, due: d, repeat: rep, note: nte, done: false, lastDone: 0, createdAt: Date.now(), updatedAt: Date.now() };
+  App.db.tasks.unshift(t); save(); logActivity('Task added by AI · ' + name); rerenderIf(['tasks', 'upcoming']);
+  return `Added task "${name}"${d ? ' (due ' + d + ')' : ''}${rep !== 'none' ? ', repeats ' + rep : ''}.`;
+};
+TR.complete_task = ({ name, query }) => {
+  const q = norm(name || query || ''); const openTasks = App.db.tasks.filter(t => !t.done);
+  if (!q) return 'Task name is required. Open tasks: ' + (openTasks.map(t => t.name).join(', ') || 'none') + '.';
+  let matches = openTasks.filter(t => norm(t.name) === q);
+  if (!matches.length) matches = openTasks.filter(t => { const n = norm(t.name); return n.includes(q) || q.includes(n); });
+  if (!matches.length) { const words = q.split(' ').filter(w => w.length > 2); matches = openTasks.filter(t => words.some(w => norm(t.name).includes(w))); }
+  if (!matches.length) return `No open task matches "${name}". Open tasks: ${openTasks.map(t => t.name).join(', ') || 'none'}.`;
+  if (matches.length > 1) return `Several tasks match: ${matches.map(t => t.name).join(', ')}. Nothing changed. Call complete_task again with the exact name.`;
+  const t = matches[0]; const msg = finishTask(t); save(); rerenderIf(['tasks', 'upcoming']); logActivity('Task completed by AI · ' + t.name);
+  return `Task "${t.name}": ${msg}`;
+};
+TR.list_tasks = ({ filter } = {}) => {
+  refreshRepeatTasks();
+  const f = String(filter || 'open').toLowerCase();
+  let items = App.db.tasks; if (f === 'open') items = items.filter(t => !t.done); else if (f === 'done') items = items.filter(t => t.done);
+  items = items.slice().sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9999-12-31').localeCompare(String(b.due || '9999-12-31')));
+  return items.length ? items.map(t => `- ${t.done ? '[done] ' : ''}${t.name}${t.due ? ' · due ' + t.due : ''}${t.repeat && t.repeat !== 'none' ? ' · repeats ' + t.repeat : ''}${t.note ? ' · ' + t.note : ''}`).join('\n') : 'No tasks.';
+};
+TR.save_goal = ({ name, desc, due, priority, tasks }) => {
+  name = String(name || '').trim().slice(0, 100); if (!name) return 'Goal needs a name.';
+  const pr = ['High', 'Medium', 'Low'].includes(priority) ? priority : /high|زیاد/.test(String(priority || '').toLowerCase()) ? 'High' : /low|کم/.test(String(priority || '').toLowerCase()) ? 'Low' : 'Medium';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(due || '')) ? due : todayISO(7);
+  const steps = (Array.isArray(tasks) ? tasks : []).map(t => typeof t === 'string' ? { name: t.slice(0, 120), done: false } : { name: String(t?.name || '').slice(0, 120), done: !!t?.done }).filter(t => t.name);
+  const dup = App.db.goals.find(g => !g.done && norm(g.name) === norm(name));
+  if (dup) { Object.assign(dup, { desc: String(desc || dup.desc || '').slice(0, 400), due: d, priority: pr, tasks: steps.length ? steps : (dup.tasks || []), updatedAt: Date.now() }); save(); rerenderIf(['goals', 'upcoming']); return `Updated goal "${dup.name}".`; }
+  const g = { id: uid(), name, desc: String(desc || '').slice(0, 400), due: d, priority: pr, tasks: steps, done: false, createdAt: Date.now(), updatedAt: Date.now() };
+  App.db.goals.unshift(g); save(); logActivity('Goal saved by AI · ' + name); rerenderIf(['goals', 'upcoming']);
+  return `Saved goal "${name}"${steps.length ? ' with ' + steps.length + ' steps' : ''} (due ${d}).`;
 };
 })();

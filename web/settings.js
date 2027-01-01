@@ -99,7 +99,7 @@ function parseHeaders(text) {
   return o;
 }
 function fromPreset(pr) {
-  return { name: pr.name, kind: pr.kind, baseUrl: pr.baseUrl, auth: pr.auth, apiKey: '', headers: {}, models: [...pr.models], defaultModel: pr.models[0] || '', lastTest: null };
+  return { name: pr.name, kind: pr.kind, baseUrl: pr.baseUrl, auth: pr.auth, presetId: pr.id, apiKey: '', headers: {}, models: [...pr.models], defaultModel: pr.models[0] || '', lastTest: null, free: pr.auth === 'none' };
 }
 function providerSheet(existing) {
   let original = existing ? JSON.parse(JSON.stringify(existing)) : null;
@@ -380,8 +380,15 @@ App.pages.settings = {
         <label><span>Glass opacity <small><b id="glassVal">${glass}%</b></small></span><input type="range" class="rangeInput" min="35" max="100" step="1" data-pref="glass" value="${glass}"></label>
         <label><span>Glass blur <small><b id="blurVal">${blur} px</b></small></span><input type="range" class="rangeInput" min="0" max="36" step="1" data-pref="blur" value="${blur}"></label>
       </div>
-      <h4 class="groupTitle">Chat model</h4>
+      <h4 class="groupTitle" id="set-model">Chat model</h4>
+      ${(App.db.providers || []).some(p => p.free || p.id === 'pollinations') ? '' : `<div class="row" style="margin-bottom:10px">${B('freeadd', 'Add 0vo Free model (no key needed)', 'plus', 'soft grow')}</div>`}
       ${modelSectionHTML()}
+      <h4 class="groupTitle" id="set-smart">Smart features</h4>
+      <div class="preferenceRows">
+        ${prefSwitch('smartDetail', 'Adapt answer length', 'Short answers for simple questions. More detail for hard ones.')}
+        ${prefSwitch('autoMemory', 'Auto memories', 'Save important facts from chats to Memories by itself.')}
+        ${B('go:connections', 'Connections', 'web', 'full')}
+      </div>
       <h4 class="groupTitle">Speech to text <span class="badge">tinyasr</span></h4>
       <div class="settingsGroup">
         <button type="button" data-do="asrSheet"><span class="symbol">${icon('mic')}</span><span class="grow"><strong>Dictation models</strong><small id="asrSummary">${esc(asrSummary())}</small></span>${icon('next')}</button>
@@ -405,10 +412,16 @@ App.pages.settings = {
         ${B('clear', 'Erase all data', 'trash', 'full danger')}
       </div>
       <p class="mut">Backups include chats, workspace items and provider settings without API keys. API keys stay only in this app on this device.</p>
-      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.3.0')}</p>
+      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.4.0')}</p>
     </section>`;
     paint();
   },
+};
+App.actions.freeadd = () => {
+  let p = App.db.providers.find(x => x.id === 'pollinations' || x.free || x.baseUrl === 'https://text.pollinations.ai/openai');
+  if (!p) { p = App.freeProvider ? App.freeProvider() : { id: 'pollinations', name: '0vo Free', kind: 'openai', baseUrl: 'https://text.pollinations.ai/openai', auth: 'none', apiKey: '', headers: {}, models: ['openai-fast'], defaultModel: 'openai-fast', free: true, createdAt: Date.now(), updatedAt: Date.now() }; App.db.providers.unshift(p); }
+  prefs.defaultProviderId = p.id; prefs.defaultModelId = p.defaultModel || p.models?.[0] || 'openai-fast';
+  save(); toast('0vo Free is the default model'); render();
 };
 App.actions.setaccent = ([n]) => { if (!App.ACCENTS[n]) return; prefs.accent = n; save(); paint(); App.pages.settings.render(); toast(n === 'Mono' ? 'Accent · White' : 'Accent · ' + n); };
 App.actions.settone = ([t]) => {
@@ -461,7 +474,7 @@ document.addEventListener('change', e => {
   if (k === 'showReasoning' && App.page === 'Chat') render();
 });
 App.actions.export = () => {
-  const data = { app: '0vo', version: 1, exportedAt: new Date().toISOString(), prefs, chats: App.db.chats, library: App.db.library, ideas: App.db.ideas, goals: App.db.goals, projects: App.db.projects, memories: App.db.memories, automations: App.db.automations, providers: App.db.providers.map(({ apiKey, ...rest }) => ({ ...rest, apiKey: '' })) };
+  const data = { app: '0vo', version: 2, exportedAt: new Date().toISOString(), prefs, chats: App.db.chats, library: App.db.library, ideas: App.db.ideas, goals: App.db.goals, projects: App.db.projects, memories: App.db.memories, automations: App.db.automations, tasks: App.db.tasks || [], providers: App.db.providers.map(({ apiKey, ...rest }) => ({ ...rest, apiKey: '' })) };
   const text = JSON.stringify(data, null, 2);
   const name = `0vo-backup-${new Date().toLocaleDateString('sv-SE')}.json`;
   if (window.OvoNative?.saveFile) { try { window.OvoNative.saveFile(name, text); toast('Backup saved to Downloads'); return; } catch {} }

@@ -2,7 +2,19 @@
 
 **Your calm, private AI workspace.** 0vo is a local-first AI chat app for Android, built with a WebView UI and a small Java shell. It talks directly to the model providers you choose (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, Together AI, Perplexity, Ollama, LM Studio, or any OpenAI-compatible endpoint) and keeps your chats on your device.
 
-**Version:** 1.3.0 (versionCode 4) · APK: [dist/0vo-1.3.0.apk](dist/0vo-1.3.0.apk)
+**Version:** 1.4.0 (versionCode 5) · APK: [dist/0vo-1.4.0.apk](dist/0vo-1.4.0.apk)
+
+## What is new in 1.4.0
+
+- **Free built-in model** – 0vo now ships with **0vo Free** (Pollinations, no API key). It is added automatically when you have no providers, and Settings has an **Add 0vo Free model (no key needed)** button. The app works out of the box.
+- **Stronger real web search** – the web search tool now uses the FreeSerp API (`freeserp.ai`, no key) with a DuckDuckGo scrape fallback, so results are real and current.
+- **Connections** – new Tools → **Connections** page. Connect Gmail, Google Tasks, Google Sheets, Google Calendar and Google Drive with an access token you paste in; each connection adds AI tools (search mail, list/add tasks, read/append sheets, upcoming events, search Drive). Tokens stay on your device and are not part of an export.
+- **Tasks page** – daily tasks are now a real section, not only part of Upcoming: add, edit, complete and delete tasks, repeating tasks refresh on their own, and the AI can add or complete tasks with tools.
+- **AI can act for you** – new agent tools: save a memory, create/cancel/list automations, add/complete/list tasks, save a goal. The assistant fills your Memories automatically when you share preferences, facts or projects (switch in Settings → Smart features).
+- **Smart features** – new Settings section: **Adaptive detail** (short answers to quick questions, deeper answers to hard ones) and **Auto memories**.
+- **Better chat UX** – copy and edit buttons on your own messages, a redesigned drawer with quick tiles and chat search, richer tool labels.
+- **Smoother scrolling** – chat content uses lazy rendering and the app pauses effects and shadows while scrolling, so long chats no longer lag.
+- **Fixed Tools visuals** – the Tools page groups and cards render correctly again.
 
 ## What is new in 1.3.0
 

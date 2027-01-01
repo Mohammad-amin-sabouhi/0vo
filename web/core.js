@@ -54,16 +54,16 @@ const DEFAULT_PREFS = {
   animations: true, particles: true, idleAnimations: true, sleepWhenIdle: false, intensity: 80, showInHeader: true,
   enterToSend: true, autoScroll: true, showReasoning: true, agentTools: true, timestamps: true, useMemories: true,
   fontSize: 'Default', density: 'Comfortable', defaultProviderId: '', defaultModelId: '', systemPrompt: '',
-  modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true, ui3: true,
+  modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true, smartDetail: true, autoMemory: true,
 };
-const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], activity: [], recent: [] });
+const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], tasks: [], connections: [], activity: [], recent: [] });
 
 let db = blank();
 try {
   const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
   if (saved && typeof saved === 'object') {
     db = { ...blank(), ...saved, prefs: { ...DEFAULT_PREFS, ...(saved.prefs || {}) } };
-    for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
+    for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
     // One-time migration from 1.1: the header mascot is bigger by default now.
     if (!saved.prefs || !saved.prefs.ui2) {
       if (!saved.prefs || saved.prefs.size == null || saved.prefs.size === 60 || saved.prefs.size === 76) db.prefs.size = 84;
@@ -73,6 +73,19 @@ try {
     if (!db.prefs.asrLang || typeof db.prefs.asrLang !== 'object') db.prefs.asrLang = {};
   }
 } catch (e) { db = blank(); }
+// Free keyless model: seed it when the user has no provider yet.
+function freeProvider() {
+  const free = (window.Ovo?.PRESETS || []).find(p => p.id === 'pollinations');
+  if (!free) return null;
+  return { id: uid(), name: free.name, kind: free.kind, baseUrl: free.baseUrl, auth: 'none', apiKey: '', headers: {}, models: [...free.models], defaultModel: free.models[0], availableModels: [], lastTest: null, free: true, createdAt: Date.now(), updatedAt: Date.now() };
+}
+function ensureFreeProvider() {
+  if (db.providers.length) return;
+  const p = freeProvider(); if (!p) return;
+  db.providers.push(p);
+  if (!db.prefs.defaultProviderId || !db.providers.some(x => x.id === db.prefs.defaultProviderId)) { db.prefs.defaultProviderId = p.id; db.prefs.defaultModelId = p.defaultModel; }
+}
+if (!db.providers.length) { ensureFreeProvider(); try { localStorage.setItem(STORE, JSON.stringify({ ...db, prefs: db.prefs })); } catch {} }
 const prefs = db.prefs;
 let saveTimer = 0;
 function save() {
@@ -104,8 +117,10 @@ App.setDB = next => {
   const fresh = blank();
   Object.assign(db, fresh, next, { prefs });
   Object.assign(prefs, DEFAULT_PREFS, next.prefs || {});
-  for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
+  for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
 };
+App.ensureFreeProvider = ensureFreeProvider;
+App.freeProvider = freeProvider;
 
 function toast(t) {
   const el = $('#toast'); el.textContent = t; el.classList.add('show');
@@ -138,7 +153,7 @@ function setMood(m, ms = 0) {
   if (ms) moodTimer = setTimeout(() => { if (App.mood === m && !window.Call?.active) setMood('idle'); }, ms);
 }
 App.mood = 'idle';
-App.VERSION = '1.3.0';
+App.VERSION = '1.4.0';
 App.setMood = setMood;
 App.syncBuddies = syncBuddies;
 function paint() {
@@ -213,7 +228,7 @@ App.setBgImage = setBgImage; App.loadBackground = loadBackground;
 
 /* ---------- navigation ---------- */
 const NAV = ['Chat', 'Library', 'Ideas', 'Goals', 'Tools'];
-const SUBPAGES = ['providers', 'appearance', 'settings', 'projects', 'memories', 'automation', 'upcoming', 'activity', 'help', 'about', 'profile'];
+const SUBPAGES = ['providers', 'appearance', 'settings', 'projects', 'memories', 'automation', 'tasks', 'goals', 'upcoming', 'activity', 'connections', 'help', 'about', 'profile'];
 let navReady = false;
 function updateNav() {
   const nav = $('nav');
@@ -374,41 +389,53 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- drawer ---------- */
-function chatRow(c) {
+function chatRow(c, q = '') {
   const on = c.id === db.currentChatId;
   const last = (c.messages || []).filter(m => m.role === 'user').slice(-1)[0];
-  const sub = [fmtRelative(c.updatedAt), last?.content ? String(last.content).replace(/\s+/g, ' ').slice(0, 30) : ''].filter(Boolean).join(' · ');
+  const sub = [fmtRelative(c.updatedAt), last?.content ? String(last.content).replace(/\s+/g, ' ').slice(0, 34) : ''].filter(Boolean).join(' · ');
   return `<div class="chatRow${on ? ' on' : ''}"><button type="button" data-do="chat:${c.id}" class="chatMain"><span class="chatAva">${icon(c.pinned ? 'pin' : 'Chat')}</span><span class="chatText"><b>${esc(c.name || 'New chat')}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button><button type="button" class="icon chatMore" data-do="chatmenu:${c.id}" aria-label="Chat options">${icon('more')}</button></div>`;
 }
+function chatMatch(c, q) {
+  if (!q) return true;
+  if ((c.name || '').toLowerCase().includes(q)) return true;
+  return (c.messages || []).some(m => m.content && String(m.content).toLowerCase().includes(q));
+}
 function drawerChats(q = '') {
-  const rows = db.chats.filter(c => !c.archived && (!q || (c.name || '').toLowerCase().includes(q.toLowerCase()))).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (!rows.length) return `<div class="dEmpty">${icon(q ? 'search' : 'Chat')}<span>${q ? 'No conversations match.' : 'No conversations yet.'}</span></div>`;
-  return rows.map(chatRow).join('');
+  const nq = String(q || '').trim().toLowerCase();
+  const rows = db.chats.filter(c => !c.archived && chatMatch(c, nq)).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (!rows.length) return `<div class="dEmpty">${icon(nq ? 'search' : 'Chat')}<span>${nq ? 'No conversations match.' : 'No conversations yet.'}</span></div>`;
+  const pinned = rows.filter(c => c.pinned), rest = rows.filter(c => !c.pinned);
+  let html = '';
+  if (pinned.length) html += `<div class="dSub"><span>Pinned</span><em>${pinned.length}</em></div>` + pinned.map(c => chatRow(c, nq)).join('');
+  if (rest.length) html += (pinned.length ? '<div class="dSub"><span>Recent</span></div>' : '') + rest.map(c => chatRow(c, nq)).join('');
+  return html;
 }
 function openDrawer() {
   const p = prefs;
   const sel = App.modelSelection?.();
   const groups = [
-    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['automation', 'Automation', 'bolt'], ['library', 'Library', 'Library'], ['upcoming', 'Upcoming', 'Upcoming'], ['tools', 'Tools', 'Tools']]],
-    ['Setup', [['providers', 'Model Providers', 'key'], ['settings', 'Settings', 'Settings']]],
+    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['automation', 'Automation', 'bolt'], ['upcoming', 'Upcoming', 'Upcoming'], ['library', 'Library', 'Library'], ['tools', 'Tools', 'Tools']]],
+    ['Setup', [['providers', 'Models', 'key'], ['connections', 'Connections', 'web'], ['settings', 'Settings', 'Settings']]],
   ];
   const tiles = groups.map(([title, items]) => `<div class="dSection"><span>${title}</span></div><div class="dTiles">${items.map(([k, label, ic]) => `<button type="button" data-do="go:${k}" class="dTile${page === k ? ' on' : ''}"><span class="tileIcon">${icon(ic)}</span><span>${label}</span></button>`).join('')}</div>`).join('');
   const count = db.chats.filter(c => !c.archived).length;
   const html = `<div class="drawer" role="dialog" aria-label="Menu"><div class="drawerInner">
     <div class="dHead">
       <div class="dAva"><agent-buddy data-follow></agent-buddy></div>
-      <div class="grow"><strong>${esc(p.name || '0vo')}</strong><small><i class="pulseDot"></i>${sel ? esc(sel.model) + (sel.auto ? ' · auto' : '') : 'No model connected'}</small></div>
+      <div class="grow"><strong>${esc(p.name || '0vo')}</strong><small class="dModel"><i class="pulseDot"></i><span>${sel ? esc(sel.model) + (sel.auto ? ' · auto' : '') : 'No model connected'}</span></small></div>
       <button class="icon dBtn" type="button" data-do="close" aria-label="Close">${icon('close')}</button>
     </div>
-    <button class="newChat" type="button" data-do="newchat"><span class="ncPlus">${icon('plus')}</span><span>New chat</span>${icon('next')}</button>
-    <button class="dSearch" type="button" data-do="search">${icon('search')}<span>Search workspace</span></button>
+    <div class="dQuick">
+      <button class="newChat" type="button" data-do="newchat"><span class="ncPlus">${icon('plus')}</span><span>New chat</span></button>
+      <button class="dSearchBtn" type="button" data-do="search" aria-label="Search workspace" title="Search workspace">${icon('search')}</button>
+    </div>
     <div class="dSection"><span>Conversations</span><em>${count}</em></div>
-    <div class="findWrap">${icon('search')}<input id="findChat" placeholder="Search conversations" aria-label="Search conversations" autocomplete="off"></div>
+    <div class="findWrap">${icon('search')}<input id="findChat" placeholder="Search chats and messages" aria-label="Search conversations" autocomplete="off"><button type="button" id="findClear" class="findClear" aria-label="Clear search" hidden>${icon('close')}</button></div>
     <div id="drawerChats" class="dChats">${drawerChats()}</div>
     ${tiles}
     <div class="dFoot">
       <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
-      <small>0vo · v${App.VERSION || '1.3.0'}</small>
+      <small>0vo · v${App.VERSION || '1.4.0'}</small>
     </div>
   </div></div>`;
   clearTimeout(closeTimer); closeTimer = 0;
@@ -422,8 +449,10 @@ function openDrawer() {
   if (!dlg.open) dlg.showModal();
   App.sheetOpen = true;
   syncBuddies(dlg);
-  const fc = dlg.querySelector('#findChat');
-  fc.oninput = () => { dlg.querySelector('#drawerChats').innerHTML = drawerChats(fc.value); };
+  const fc = dlg.querySelector('#findChat'), clr = dlg.querySelector('#findClear'), list = dlg.querySelector('#drawerChats');
+  const filter = () => { list.innerHTML = drawerChats(fc.value); clr.hidden = !fc.value; };
+  fc.oninput = filter;
+  clr.onclick = () => { fc.value = ''; filter(); fc.focus({ preventScroll: true }); };
 }
 App.openDrawer = openDrawer;
 

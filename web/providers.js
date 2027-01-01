@@ -69,6 +69,8 @@ function netStream(method, url, headers = {}, body = null, handlers = {}) {
 
 /* ---------------- Provider presets ---------------- */
 const PRESETS = [
+  { id: 'pollinations', name: '0vo Free', kind: 'openai', baseUrl: 'https://text.pollinations.ai/openai', auth: 'none', mark: '0F',
+    models: ['openai-fast'] },
   { id: 'openai', name: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', auth: 'bearer', mark: 'OA',
     models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o4-mini'] },
   { id: 'anthropic', name: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', auth: 'x-api-key', mark: 'AN',
@@ -395,10 +397,18 @@ function streamChat(provider, model, messages, opts = {}) {
 
 /* ---------------- Tools the agent can call ---------------- */
 const TOOL_DEFS = [
-  { name: 'web_search', description: 'Search the web for current information. Returns titles, links and snippets.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search query' } }, required: ['query'] } },
+  { name: 'web_search', description: 'Search the real web (FreeSerp) for current information. Returns titles, links, domains, dates and snippets. Use it for news, prices, facts, people, products or anything that may have changed.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search query' }, size: { type: 'integer', description: 'Number of results, 1 to 10. Default 8.' }, fresh: { type: 'string', description: 'Optional recency filter: day, week, month or year.' }, lang: { type: 'string', description: 'Optional language code, e.g. en or fa.' }, published_from: { type: 'string', description: 'Optional start date, YYYY-MM-DD.' }, published_to: { type: 'string', description: 'Optional end date, YYYY-MM-DD.' } }, required: ['query'] } },
   { name: 'web_fetch', description: 'Open a web page URL and return its readable text. Use after web_search or when the user gives a link.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } },
   { name: 'calculator', description: 'Evaluate an arithmetic expression precisely.', parameters: { type: 'object', properties: { expression: { type: 'string', description: 'e.g. (1250*0.18)+45' } }, required: ['expression'] } },
   { name: 'current_time', description: 'Get the current date and time on the user device.', parameters: { type: 'object', properties: {} } },
+  { name: 'save_memory', description: 'Save an important fact, preference or detail about the user to long-term memory. Use when the user shares personal info, preferences, projects or things to remember.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Short title' }, desc: { type: 'string', description: 'The fact to remember' }, category: { type: 'string', description: 'Category: Preferences, Facts or Projects' }, pinned: { type: 'boolean', description: 'Pin to top' } }, required: ['name', 'desc'] } },
+  { name: 'create_automation', description: 'Create a scheduled automation that runs by itself on the device. Use when the user asks for a daily/recurring task, a reminder routine or a scheduled check.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Short name' }, prompt: { type: 'string', description: 'The instruction to run each time' }, trigger: { type: 'string', enum: ['Manual', 'Daily', 'Every 6 hours', 'Every 12 hours'], description: 'Schedule' }, time: { type: 'string', description: 'For Daily: optional hour in 24h HH:MM, e.g. 09:00' } }, required: ['name', 'prompt', 'trigger'] } },
+  { name: 'cancel_automation', description: 'Stop, disable or delete an existing automation. Use when the user cancels or pauses a scheduled task.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Name of the automation to cancel' }, query: { type: 'string', description: 'Words to find it if the name is not exact' }, remove: { type: 'boolean', description: 'Delete it instead of just disabling' } }, required: ['name'] } },
+  { name: 'list_automations', description: 'List the automations the user has, with their schedule and last run.', parameters: { type: 'object', properties: {} } },
+  { name: 'add_task', description: 'Add a task to the user task list. Use for one-time or repeating to-dos the user asks to track.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Task title' }, due: { type: 'string', description: 'Optional due date, YYYY-MM-DD' }, repeat: { type: 'string', enum: ['none', 'daily', 'weekly'], description: 'Repeat rule. Default none.' }, note: { type: 'string', description: 'Optional short note' } }, required: ['name'] } },
+  { name: 'complete_task', description: 'Mark a task as done. Use when the user says a task is finished.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Task title or part of it' } }, required: ['name'] } },
+  { name: 'list_tasks', description: 'List the user tasks with due dates and status.', parameters: { type: 'object', properties: {} } },
+  { name: 'save_goal', description: 'Create a goal on the Goals board. Use when the user states a goal or plan to track.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Goal title' }, desc: { type: 'string', description: 'Optional description' }, due: { type: 'string', description: 'Optional due date, YYYY-MM-DD' }, priority: { type: 'string', enum: ['Low', 'Medium', 'High'], description: 'Priority' }, tasks: { type: 'array', items: { type: 'string' }, description: 'Optional step titles' } }, required: ['name'] } },
 ];
 function decodeEntities(s) {
   return String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&nbsp;/g, ' ');
@@ -421,8 +431,67 @@ function calc(expr) {
   if (typeof val !== 'number' || !isFinite(val)) throw new Error('Expression did not produce a number');
   return String(+val.toFixed(10));
 }
+function fmtDate(v) {
+  if (!v) return '';
+  const s = String(v);
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  return m ? m[1] : s.slice(0, 16);
+}
+async function freeSerpSearch(args) {
+  const q = String(args.query || '').trim();
+  const size = Math.max(1, Math.min(10, parseInt(args.size, 10) || 8));
+  let url = 'https://freeserp.ai/api.php?index=web&q=' + encodeURIComponent(q) + '&size=' + size + '&agent=Ovo/1.4&project=0vo';
+  if (args.fresh) url += '&fresh=' + encodeURIComponent(String(args.fresh));
+  if (args.lang) url += '&lang=' + encodeURIComponent(String(args.lang));
+  if (args.published_from) url += '&published_from=' + encodeURIComponent(String(args.published_from));
+  if (args.published_to) url += '&published_to=' + encodeURIComponent(String(args.published_to));
+  const res = await netRequest('GET', url, { Accept: 'application/json' }, null, 30);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const j = safeParse(res.body);
+  if (!j || j.ok === false) throw new Error(j?.error || 'Bad response');
+  const rows = Array.isArray(j.results) ? j.results : [];
+  if (!rows.length) return '';
+  const out = rows.map((r, i) => {
+    const lines = [`${i + 1}. ${String(r.title || r.domain || 'Result').trim()}`];
+    if (r.url) lines.push(String(r.url));
+    else if (r.domain) lines.push(String(r.domain));
+    const meta = [];
+    if (r.domain && r.url && !String(r.url).includes(r.domain)) meta.push(r.domain);
+    const d = fmtDate(r.published_at || r.crawled_at);
+    if (d) meta.push((r.published_at ? 'Published ' : 'Seen ') + d);
+    if (meta.length) lines.push(meta.join(' | '));
+    if (r.snippet) lines.push(String(r.snippet).replace(/\s+/g, ' ').trim());
+    return lines.join('\n');
+  });
+  const head = `FreeSerp results for "${q}" (${rows.length} shown):`;
+  return head + '\n\n' + out.join('\n\n') + '\n\nCite sources with their domain and date. If results are weak or old, say so.';
+}
+async function duckSearch(q) {
+  const res = await netRequest('POST', 'https://html.duckduckgo.com/html/', {
+    'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0 (Linux; Android) OvoAgent', Accept: 'text/html',
+  }, 'q=' + encodeURIComponent(q), 25);
+  if (res.status < 200 || res.status >= 300) return `Search failed (HTTP ${res.status})`;
+  const html = res.body;
+  const results = [];
+  const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<\/div>)/g;
+  let m;
+  while ((m = re.exec(html)) && results.length < 7) {
+    let link = decodeEntities(m[1]);
+    const ud = /[?&]uddg=([^&]+)/.exec(link);
+    if (ud) { try { link = decodeURIComponent(ud[1]); } catch {} }
+    if (link.startsWith('//')) link = 'https:' + link;
+    const title = decodeEntities(m[2].replace(/<[^>]+>/g, '')).trim();
+    const snippet = decodeEntities((m[3] || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (title) results.push(`${results.length + 1}. ${title}\n${link}${snippet ? '\n' + snippet : ''}`);
+  }
+  return results.length ? results.join('\n\n') : 'No results found.';
+}
 async function runTool(name, args) {
+  args = args && typeof args === 'object' ? args : {};
   try {
+    if (window.App && window.App.toolRunners && typeof window.App.toolRunners[name] === 'function') {
+      return await window.App.toolRunners[name](args);
+    }
     if (name === 'calculator') return calc(args.expression);
     if (name === 'current_time') return new Date().toString() + ' (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ')';
     if (name === 'web_fetch') {
@@ -438,24 +507,11 @@ async function runTool(name, args) {
     if (name === 'web_search') {
       const q = String(args.query || '').trim();
       if (!q) return 'Empty query';
-      const res = await netRequest('POST', 'https://html.duckduckgo.com/html/', {
-        'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0 (Linux; Android) OvoAgent', Accept: 'text/html',
-      }, 'q=' + encodeURIComponent(q), 25);
-      if (res.status < 200 || res.status >= 300) return `Search failed (HTTP ${res.status})`;
-      const html = res.body;
-      const results = [];
-      const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<\/div>)/g;
-      let m;
-      while ((m = re.exec(html)) && results.length < 7) {
-        let link = decodeEntities(m[1]);
-        const ud = /[?&]uddg=([^&]+)/.exec(link);
-        if (ud) { try { link = decodeURIComponent(ud[1]); } catch {} }
-        if (link.startsWith('//')) link = 'https:' + link;
-        const title = decodeEntities(m[2].replace(/<[^>]+>/g, '')).trim();
-        const snippet = decodeEntities((m[3] || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
-        if (title) results.push(`${results.length + 1}. ${title}\n${link}${snippet ? '\n' + snippet : ''}`);
-      }
-      return results.length ? results.join('\n\n') : 'No results found.';
+      try {
+        const r = await freeSerpSearch(args);
+        if (r) return r;
+      } catch (e) { /* FreeSerp failed: try fallback */ }
+      return await duckSearch(q);
     }
     return 'Unknown tool: ' + name;
   } catch (e) {
@@ -467,6 +523,6 @@ window.Ovo = window.Ovo || {};
 Object.assign(window.Ovo, {
   Net: { request: netRequest, stream: netStream, native: nativeAvailable },
   PRESETS, AUTH_LABELS, cleanBase, authHeaders, errorMessage, listModels, testProvider, streamChat,
-  TOOL_DEFS, runTool, parseDataUrl: splitDataUrl,
+  TOOL_DEFS, runTool, parseDataUrl: splitDataUrl, freeSerpSearch,
 });
 })();
