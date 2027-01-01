@@ -3,6 +3,14 @@
 (() => {
 'use strict';
 const REPO = 'https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/';
+// Mirrors for the model files. Parallel range downloads from several hosts
+// make the ~35 MB models install several times faster on fast connections.
+const MIRRORS = [
+  f => REPO + f + '.gz',
+  f => 'https://cdn.jsdelivr.net/gh/dkaraush/tinyasr@main/models/' + f + '.gz',
+  f => 'https://raw.gitmirror.com/dkaraush/tinyasr/main/models/' + f + '.gz',
+  f => 'https://ghproxy.net/' + encodeURIComponent(REPO + f + '.gz'),
+];
 const MODELS = [
   { file: 'fa.tzf', name: 'Persian', sub: 'فارسی', lang: 'fa', mb: 35.8 },
   { file: 'en-ru-uk.tzf', name: 'English, Russian, Ukrainian', sub: 'English · Русский · Українська', langs: ['en', 'ru', 'uk'], mb: 33.4 },
@@ -172,6 +180,65 @@ function activeModel() {
 }
 function modelLabel(file) { const m = modelInfo(file); return m ? m.name : file; }
 
+/* Parallel multi-source download: split the file into 4 range parts, fetch them
+   at the same time from the mirrors, then join. Falls back to a single stream
+   when a host does not support ranges. Reports 0..1 through onProgress. */
+async function fetchModelFast(url, total, onProgress) {
+  const PARTS = 4;
+  const report = () => { try { onProgress?.(state.progress._parts ? state.progress._parts.reduce((a, b) => a + b, 0) / (total || 1) : 0); } catch {} };
+  state.progress._parts = new Array(PARTS).fill(0);
+  try {
+    const head = await fetch(url, { method: 'HEAD' });
+    const acceptRanges = String(head.headers.get('accept-ranges') || '').includes('bytes');
+    const size = +head.headers.get('content-length') || total;
+    if (!acceptRanges || !size || size < 2 * 1024 * 1024) throw new Error('no range support');
+    const per = Math.ceil(size / PARTS);
+    const bufs = await Promise.all(Array.from({ length: PARTS }, (_, i) => (async () => {
+      const start = i * per, end = Math.min(size, (i + 1) * per) - 1;
+      const r = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + end } });
+      if (!r.ok && r.status !== 206) throw new Error('range failed ' + r.status);
+      const rd = r.body.getReader(); const chunks = []; let got = 0;
+      for (;;) {
+        const { done, value } = await rd.read(); if (done) break;
+        chunks.push(value); got += value.length;
+        state.progress._parts[i] = got; report();
+      }
+      const out = new Uint8Array(got); let off = 0;
+      for (const c of chunks) { out.set(c, off); off += c.length; }
+      return out;
+    })()));
+    const all = new Uint8Array(bufs.reduce((a, b) => a + b.length, 0));
+    let off = 0;
+    for (const b of bufs) { all.set(b, off); off += b.length; }
+    delete state.progress._parts;
+    return all.buffer;
+  } catch (e) {
+    delete state.progress._parts;
+    // Single-stream fallback.
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('Download failed (' + r.status + ')');
+    const t = +r.headers.get('content-length') || total;
+    const rd = r.body.getReader(), parts = []; let got = 0;
+    for (;;) {
+      const { done, value } = await rd.read(); if (done) break;
+      parts.push(value); got += value.length;
+      try { onProgress?.(t ? got / t : 0); } catch {}
+    }
+    const raw = new Uint8Array(got); let off = 0;
+    for (const p of parts) { raw.set(p, off); off += p.length; }
+    return raw.buffer;
+  }
+}
+function tryMirrors(file, fn) {
+  const urls = MIRRORS.map(m => m(file)).filter(Boolean);
+  return (async () => {
+    let lastErr;
+    for (const url of urls) {
+      try { return await fn(url); } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('Download failed');
+  })();
+}
 function install(file) {
   const m = modelInfo(file); if (!m) return Promise.reject(new Error('Unknown model'));
   if (state.installed.has(file)) return Promise.resolve();
@@ -188,17 +255,10 @@ function install(file) {
   state.loading.add(file); emit();
   return (async () => {
     try {
-      const r = await fetch(m.url);
-      if (!r.ok) throw new Error('Download failed (' + r.status + ')');
-      const total = +r.headers.get('content-length') || m.size;
-      const rd = r.body.getReader(), parts = []; let got = 0;
-      for (;;) {
-        const { done, value } = await rd.read(); if (done) break;
-        parts.push(value); got += value.length;
-        state.progress[file] = { installing: true, got, total, phase: 'download' }; emit();
-      }
-      state.progress[file] = { installing: true, got: total, total, phase: 'unpack' }; emit();
-      const raw = await new Blob(parts).arrayBuffer();
+      const prog = p => { state.progress[file] = { installing: true, got: Math.round(p * m.size), total: m.size, phase: 'download' }; emit(); };
+      const raw = await tryMirrors(file, url => fetchModelFast(url, m.size, prog));
+      const total = raw.byteLength;
+      state.progress[file] = { installing: true, got: total, total: m.size, phase: 'unpack' }; emit();
       let buf = raw;
       const head = new Uint8Array(raw, 0, Math.min(2, raw.byteLength));
       if (head[0] === 0x1f && head[1] === 0x8b) {

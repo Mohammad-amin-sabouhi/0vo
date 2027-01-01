@@ -2,10 +2,16 @@
 
 **Your calm, private AI workspace.** 0vo is a local-first AI chat app for Android, built with a WebView UI and a small Java shell. It talks directly to the model providers you choose (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, Together AI, Perplexity, Ollama, LM Studio, or any OpenAI-compatible endpoint) and keeps your chats on your device.
 
-**Version:** 1.4.0 (versionCode 5) · APK: [dist/0vo-1.4.0.apk](dist/0vo-1.4.0.apk)
+**Version:** 1.5.0 (versionCode 6) · APK: [dist/0vo-1.5.0.apk](dist/0vo-1.5.0.apk)
 
-## What is new in 1.4.0
+## What is new in 1.5.0
 
+- **Much faster web search** – the `web_search` tool now races several free engines at once (FreeSerp, DuckDuckGo html + lite, Bing RSS, SearX instances, Mojeek, Google News RSS, Wikipedia, DuckDuckGo Instant Answers) and answers with the first good result. If an engine is slow or down, the others still answer, so search never stalls. The app also remembers which engines win most often and tries those first.
+- **Model rotation / always an answer** – generation now tries up to 4 models in order of measured speed. If the selected model fails, 0vo automatically retries on the next fastest one (with a 90-second cool-down for models that just failed) and shows the switch in the steps card. No more dead ends when one provider is down.
+- **Better answer-length detection** – adaptive detail now always produces a real answer (short, medium or deep); it never puts the model into a silent "no answer" mode, even for unclear input.
+- **Faster speech model downloads** – the ~35 MB dictation models now download in 4 parallel range parts with automatic mirror fallback (jsDelivr, gitmirror, ghproxy), several times faster on fast connections. The Android downloader uses larger buffers too, and app-update downloads are buffered at 256 KB.
+- **Calendar (like Google Calendar)** – new Tools → **Calendar** page with Month, Week and Day views, an Agenda sheet, colored all-day/timed events, today highlight and tap-to-add on an empty hour. The AI can manage it with three new tools: `add_event`, `list_events`, `delete_event`. Events also show on the Upcoming page and ride along in backups.
+- **Upcoming page** – now also shows the next calendar events.
 - **Free built-in model** – 0vo now ships with **0vo Free** (Pollinations, no API key). It is added automatically when you have no providers, and Settings has an **Add 0vo Free model (no key needed)** button. The app works out of the box.
 - **Stronger real web search** – the web search tool now uses the FreeSerp API (`freeserp.ai`, no key) with a DuckDuckGo scrape fallback, so results are real and current.
 - **Connections** – new Tools → **Connections** page. Connect Gmail, Google Tasks, Google Sheets, Google Calendar and Google Drive with an access token you paste in; each connection adds AI tools (search mail, list/add tasks, read/append sheets, upcoming events, search Drive). Tokens stay on your device and are not part of an export.
@@ -102,7 +108,7 @@ Keep the same keystore for later versions. Android only installs an update over 
 - Open **Tools → App Updates** and tap **Check now**. 0vo requests `https://api.github.com/repos/Mohammad-amin-sabouhi/0vo/releases/latest`.
 - If the release tag is newer than the installed version, 0vo shows the notes and a **Download & install** button.
 - On Android, the APK is downloaded from the release asset URL on GitHub to the app cache, then handed to the system package installer through `UpdateProvider`. If the app lacks install permission, 0vo opens the Android permission screen and continues when you return.
-- Put the new signed APK in GitHub Releases (for example tag `v1.4.0` with asset `0vo-1.4.0.apk`) and raise `VERSION` and the version code in `tools/build-apk.sh` and `android/AndroidManifest.xml`.
+- Put the new signed APK in GitHub Releases (for example tag `v1.5.0` with asset `0vo-1.5.0.apk`) and raise `VERSION` and the version code in `tools/build-apk.sh` and `android/AndroidManifest.xml`.
 - In a desktop browser, the button opens the GitHub release page instead.
 
 ## How tinyasr dictation works

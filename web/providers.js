@@ -397,7 +397,7 @@ function streamChat(provider, model, messages, opts = {}) {
 
 /* ---------------- Tools the agent can call ---------------- */
 const TOOL_DEFS = [
-  { name: 'web_search', description: 'Search the real web (FreeSerp) for current information. Returns titles, links, domains, dates and snippets. Use it for news, prices, facts, people, products or anything that may have changed.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search query' }, size: { type: 'integer', description: 'Number of results, 1 to 10. Default 8.' }, fresh: { type: 'string', description: 'Optional recency filter: day, week, month or year.' }, lang: { type: 'string', description: 'Optional language code, e.g. en or fa.' }, published_from: { type: 'string', description: 'Optional start date, YYYY-MM-DD.' }, published_to: { type: 'string', description: 'Optional end date, YYYY-MM-DD.' } }, required: ['query'] } },
+  { name: 'web_search', description: 'Search the real web fast using several free engines (FreeSerp, DuckDuckGo, Bing, Mojeek, SearX, Wikipedia, Google News). Returns titles, links, domains, dates and snippets. Use it for news, prices, facts, people, products or anything that may have changed.', parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search query' }, size: { type: 'integer', description: 'Number of results, 1 to 10. Default 8.' }, fresh: { type: 'string', description: 'Optional recency filter: day, week, month or year.' }, lang: { type: 'string', description: 'Optional language code, e.g. en or fa.' }, published_from: { type: 'string', description: 'Optional start date, YYYY-MM-DD.' }, published_to: { type: 'string', description: 'Optional end date, YYYY-MM-DD.' } }, required: ['query'] } },
   { name: 'web_fetch', description: 'Open a web page URL and return its readable text. Use after web_search or when the user gives a link.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) URL' } }, required: ['url'] } },
   { name: 'calculator', description: 'Evaluate an arithmetic expression precisely.', parameters: { type: 'object', properties: { expression: { type: 'string', description: 'e.g. (1250*0.18)+45' } }, required: ['expression'] } },
   { name: 'current_time', description: 'Get the current date and time on the user device.', parameters: { type: 'object', properties: {} } },
@@ -410,6 +410,7 @@ const TOOL_DEFS = [
   { name: 'list_tasks', description: 'List the user tasks with due dates and status.', parameters: { type: 'object', properties: {} } },
   { name: 'save_goal', description: 'Create a goal on the Goals board. Use when the user states a goal or plan to track.', parameters: { type: 'object', properties: { name: { type: 'string', description: 'Goal title' }, desc: { type: 'string', description: 'Optional description' }, due: { type: 'string', description: 'Optional due date, YYYY-MM-DD' }, priority: { type: 'string', enum: ['Low', 'Medium', 'High'], description: 'Priority' }, tasks: { type: 'array', items: { type: 'string' }, description: 'Optional step titles' } }, required: ['name'] } },
 ];
+const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Mobile Safari/537.36';
 function decodeEntities(s) {
   return String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&nbsp;/g, ' ');
 }
@@ -450,7 +451,7 @@ async function freeSerpSearch(args) {
   const j = safeParse(res.body);
   if (!j || j.ok === false) throw new Error(j?.error || 'Bad response');
   const rows = Array.isArray(j.results) ? j.results : [];
-  if (!rows.length) return '';
+  if (!rows.length) throw new Error('No results');
   const out = rows.map((r, i) => {
     const lines = [`${i + 1}. ${String(r.title || r.domain || 'Result').trim()}`];
     if (r.url) lines.push(String(r.url));
@@ -468,9 +469,9 @@ async function freeSerpSearch(args) {
 }
 async function duckSearch(q) {
   const res = await netRequest('POST', 'https://html.duckduckgo.com/html/', {
-    'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0 (Linux; Android) OvoAgent', Accept: 'text/html',
+    'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA, Accept: 'text/html',
   }, 'q=' + encodeURIComponent(q), 25);
-  if (res.status < 200 || res.status >= 300) return `Search failed (HTTP ${res.status})`;
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
   const html = res.body;
   const results = [];
   const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<\/div>)/g;
@@ -484,7 +485,161 @@ async function duckSearch(q) {
     const snippet = decodeEntities((m[3] || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
     if (title) results.push(`${results.length + 1}. ${title}\n${link}${snippet ? '\n' + snippet : ''}`);
   }
-  return results.length ? results.join('\n\n') : 'No results found.';
+  if (!results.length) throw new Error('No results');
+  return results.join('\n\n');
+}
+async function liteDuckSearch(q) {
+  const res = await netRequest('GET', 'https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q), { 'User-Agent': UA, Accept: 'text/html' }, null, 20);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const html = res.body;
+  const out = [];
+  const re = /<a[^>]*class="result-link"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  let m;
+  while ((m = re.exec(html)) && out.length < 7) {
+    let link = decodeEntities(m[1]);
+    const ud = /[?&]uddg=([^&]+)/.exec(link);
+    if (ud) { try { link = decodeURIComponent(ud[1]); } catch {} }
+    if (link.startsWith('//')) link = 'https:' + link;
+    const title = decodeEntities(m[2].replace(/<[^>]+>/g, '')).trim();
+    if (title && /^https?:\/\//.test(link)) out.push(`${out.length + 1}. ${title}\n${link}`);
+  }
+  if (!out.length) throw new Error('No results');
+  return out.join('\n\n');
+}
+async function bingSearch(q) {
+  const res = await netRequest('GET', 'https://www.bing.com/search?q=' + encodeURIComponent(q) + '&count=10&format=rss', { 'User-Agent': UA, Accept: 'application/rss+xml,text/xml' }, null, 20);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const out = [];
+  const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?(?:<description>([\s\S]*?)<\/description>)?[\s\S]*?<\/item>/g;
+  let m;
+  while ((m = re.exec(res.body)) && out.length < 8) {
+    const title = decodeEntities(m[1].replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, '')).trim();
+    const link = decodeEntities(m[2].replace(/<!\[CDATA\[|\]\]>/g, '').trim());
+    const snippet = decodeEntities((m[3] || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (title && link) out.push(`${out.length + 1}. ${title}\n${link}${snippet ? '\n' + snippet : ''}`);
+  }
+  if (!out.length) throw new Error('No results');
+  return out.join('\n\n');
+}
+async function mojeekSearch(q) {
+  const res = await netRequest('GET', 'https://www.mojeek.com/search?q=' + encodeURIComponent(q), { 'User-Agent': UA, Accept: 'text/html' }, null, 20);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const html = res.body;
+  const out = [];
+  const re = /<a[^>]*class="ob"[^>]*href="(https?:[^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  let m;
+  while ((m = re.exec(html)) && out.length < 8) {
+    const link = decodeEntities(m[1]);
+    const title = decodeEntities(m[2].replace(/<[^>]+>/g, '')).trim();
+    if (title) out.push(`${out.length + 1}. ${title}\n${link}`);
+  }
+  if (!out.length) throw new Error('No results');
+  return out.join('\n\n');
+}
+async function searxSearch(q) {
+  const instances = ['https://searx.be', 'https://search.bus-hit.me', 'https://searx.tiekoetter.com'];
+  let lastErr;
+  for (const base of instances) {
+    try {
+      const res = await netRequest('GET', base + '/search?q=' + encodeURIComponent(q) + '&format=json', { 'User-Agent': UA, Accept: 'application/json' }, null, 15);
+      if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+      const j = safeParse(res.body);
+      const rows = Array.isArray(j?.results) ? j.results : [];
+      const out = rows.slice(0, 8).map((r, i) => `${i + 1}. ${String(r.title || '').trim()}\n${r.url}${r.content ? '\n' + String(r.content).replace(/\s+/g, ' ').trim() : ''}`).filter(s => s.length > 4);
+      if (!out.length) throw new Error('No results');
+      return out.join('\n\n');
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('SearX failed');
+}
+async function wikipediaSearch(q) {
+  const res = await netRequest('GET', 'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(q) + '&srlimit=5&format=json&origin=*', { Accept: 'application/json' }, null, 15);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const j = safeParse(res.body);
+  const rows = j?.query?.search || [];
+  if (!rows.length) throw new Error('No results');
+  const out = rows.map((r, i) => {
+    const snip = String(r.snippet || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    return `${i + 1}. ${r.title} (Wikipedia)\nhttps://en.wikipedia.org/wiki/${encodeURIComponent(String(r.title).replace(/ /g, '_'))}\n${snip}`;
+  });
+  return 'Wikipedia results:\n\n' + out.join('\n\n');
+}
+async function googleNewsSearch(q) {
+  const res = await netRequest('GET', 'https://news.google.com/rss/search?q=' + encodeURIComponent(q) + '&hl=en-US&gl=US&ceid=US:en', { 'User-Agent': UA, Accept: 'application/rss+xml,text/xml' }, null, 20);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const out = [];
+  const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?(?:<pubDate>([\s\S]*?)<\/pubDate>)?[\s\S]*?<\/item>/g;
+  let m;
+  while ((m = re.exec(res.body)) && out.length < 8) {
+    const title = decodeEntities(m[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim());
+    const link = decodeEntities(m[2].replace(/<!\[CDATA\[|\]\]>/g, '').trim());
+    const d = m[3] ? new Date(m[3].trim()) : null;
+    const date = d && !isNaN(d) ? d.toISOString().slice(0, 10) : '';
+    if (title && link) out.push(`${out.length + 1}. ${title}${date ? ' (' + date + ')' : ''}\n${link}`);
+  }
+  if (!out.length) throw new Error('No results');
+  return 'News results:\n\n' + out.join('\n\n');
+}
+async function ddgInstantAnswer(q) {
+  const res = await netRequest('GET', 'https://api.duckduckgo.com/?q=' + encodeURIComponent(q) + '&format=json&no_html=1&skip_disambig=1', { Accept: 'application/json' }, null, 12);
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  const j = safeParse(res.body);
+  const text = String(j?.AbstractText || j?.Answer || '').trim();
+  if (!text) throw new Error('No instant answer');
+  const src = j?.AbstractURL ? '\nSource: ' + j.AbstractURL : '';
+  return `Instant answer for "${q}":\n${text}${src}`;
+}
+
+/* Multi-engine search: race the two fastest engines, fall back through the rest.
+   At least one of seven free sources almost always answers, so search never stalls. */
+const SEARCH_STATS = { wins: {}, last: '', calls: 0, fails: 0 };
+function searchEngineOrder() {
+  const all = ['freeserp', 'duck', 'bing', 'searx', 'mojeek', 'google-news', 'wikipedia', 'ddg-ia', 'lite-duck'];
+  const win = SEARCH_STATS.wins;
+  const preferred = Object.keys(win).sort((a, b) => (win[b] || 0) - (win[a] || 0)).slice(0, 2);
+  const rest = all.filter(e => !preferred.includes(e));
+  return [...preferred, ...rest];
+}
+const SEARCH_RUNNERS = {
+  'freeserp': async (q, args) => freeSerpSearch({ ...args, query: q }),
+  'duck': q => duckSearch(q),
+  'bing': q => bingSearch(q),
+  'searx': q => searxSearch(q),
+  'mojeek': q => mojeekSearch(q),
+  'google-news': q => googleNewsSearch(q),
+  'wikipedia': q => wikipediaSearch(q),
+  'ddg-ia': q => ddgInstantAnswer(q),
+  'lite-duck': q => liteDuckSearch(q),
+};
+function raceSearches(runners, ms) {
+  return new Promise((resolve, reject) => {
+    let pending = runners.length, done = false;
+    const errors = [];
+    const timer = setTimeout(() => { if (!done) { done = true; reject(errors.length ? errors[0] : new Error('Search timed out')); } }, ms);
+    if (!pending) { clearTimeout(timer); return reject(new Error('No search engines')); }
+    for (const r of runners) {
+      r.then(v => { if (!done) { done = true; clearTimeout(timer); resolve(v); } })
+        .catch(e => { errors.push(e); if (!done && --pending === 0) { done = true; clearTimeout(timer); reject(errors[0]); } });
+    }
+  });
+}
+async function multiSearch(q, args) {
+  const order = searchEngineOrder();
+  // Round 1: race the two engines the app trusts most. 9 s budget.
+  const fast = order.slice(0, 2).map(n => SEARCH_RUNNERS[n](q, args).then(r => { SEARCH_STATS.wins[n] = (SEARCH_STATS.wins[n] || 0) + 1; return r; }));
+  try { const r = await raceSearches(fast, 9000); SEARCH_STATS.last = q; SEARCH_STATS.calls++; return r; }
+  catch (e) { /* fall through to the wider pool */ }
+  // Round 2: race the next four engines. 12 s budget.
+  const mid = order.slice(2, 6).map(n => SEARCH_RUNNERS[n](q, args).then(r => { SEARCH_STATS.wins[n] = (SEARCH_STATS.wins[n] || 0) + 1; return r; }));
+  try { const r = await raceSearches(mid, 12000); SEARCH_STATS.calls++; return r; }
+  catch (e) { /* last resort */ }
+  // Round 3: everything else, one after another.
+  for (const n of order.slice(6)) {
+    try { const r = await SEARCH_RUNNERS[n](q, args); SEARCH_STATS.wins[n] = (SEARCH_STATS.wins[n] || 0) + 1; SEARCH_STATS.calls++; return r; }
+    catch (e) { /* try the next engine */ }
+  }
+  SEARCH_STATS.calls++; SEARCH_STATS.fails++;
+  throw new Error('All web search engines failed. Check your internet connection.');
 }
 async function runTool(name, args) {
   args = args && typeof args === 'object' ? args : {};
@@ -507,11 +662,8 @@ async function runTool(name, args) {
     if (name === 'web_search') {
       const q = String(args.query || '').trim();
       if (!q) return 'Empty query';
-      try {
-        const r = await freeSerpSearch(args);
-        if (r) return r;
-      } catch (e) { /* FreeSerp failed: try fallback */ }
-      return await duckSearch(q);
+      try { return await multiSearch(q, args); }
+      catch (e) { return 'Search failed: ' + (e.message || 'all engines failed'); }
     }
     return 'Unknown tool: ' + name;
   } catch (e) {
@@ -523,6 +675,6 @@ window.Ovo = window.Ovo || {};
 Object.assign(window.Ovo, {
   Net: { request: netRequest, stream: netStream, native: nativeAvailable },
   PRESETS, AUTH_LABELS, cleanBase, authHeaders, errorMessage, listModels, testProvider, streamChat,
-  TOOL_DEFS, runTool, parseDataUrl: splitDataUrl, freeSerpSearch,
+  TOOL_DEFS, runTool, parseDataUrl: splitDataUrl, freeSerpSearch, multiSearch, searchEngineOrder, SEARCH_STATS,
 });
 })();

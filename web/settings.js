@@ -412,7 +412,7 @@ App.pages.settings = {
         ${B('clear', 'Erase all data', 'trash', 'full danger')}
       </div>
       <p class="mut">Backups include chats, workspace items and provider settings without API keys. API keys stay only in this app on this device.</p>
-      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.4.0')}</p>
+      <p class="mut center" style="margin-top:18px">0vo · v${esc(App.VERSION || '1.5.0')}</p>
     </section>`;
     paint();
   },
@@ -474,7 +474,7 @@ document.addEventListener('change', e => {
   if (k === 'showReasoning' && App.page === 'Chat') render();
 });
 App.actions.export = () => {
-  const data = { app: '0vo', version: 2, exportedAt: new Date().toISOString(), prefs, chats: App.db.chats, library: App.db.library, ideas: App.db.ideas, goals: App.db.goals, projects: App.db.projects, memories: App.db.memories, automations: App.db.automations, tasks: App.db.tasks || [], providers: App.db.providers.map(({ apiKey, ...rest }) => ({ ...rest, apiKey: '' })) };
+  const data = { app: '0vo', version: 2, exportedAt: new Date().toISOString(), prefs, chats: App.db.chats, library: App.db.library, ideas: App.db.ideas, goals: App.db.goals, projects: App.db.projects, memories: App.db.memories, automations: App.db.automations, tasks: App.db.tasks || [], events: App.db.events || [], providers: App.db.providers.map(({ apiKey, ...rest }) => ({ ...rest, apiKey: '' })) };
   const text = JSON.stringify(data, null, 2);
   const name = `0vo-backup-${new Date().toLocaleDateString('sv-SE')}.json`;
   if (window.OvoNative?.saveFile) { try { window.OvoNative.saveFile(name, text); toast('Backup saved to Downloads'); return; } catch {} }

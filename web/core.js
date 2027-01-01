@@ -56,14 +56,14 @@ const DEFAULT_PREFS = {
   fontSize: 'Default', density: 'Comfortable', defaultProviderId: '', defaultModelId: '', systemPrompt: '',
   modelMode: 'auto', asrModel: '', asrLang: {}, ui2: true, smartDetail: true, autoMemory: true,
 };
-const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], tasks: [], connections: [], activity: [], recent: [] });
+const blank = () => ({ prefs: { ...DEFAULT_PREFS }, providers: [], chats: [], currentChatId: '', library: [], ideas: [], goals: [], projects: [], memories: [], automations: [], tasks: [], events: [], connections: [], activity: [], recent: [] });
 
 let db = blank();
 try {
   const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
   if (saved && typeof saved === 'object') {
     db = { ...blank(), ...saved, prefs: { ...DEFAULT_PREFS, ...(saved.prefs || {}) } };
-    for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
+    for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'events', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
     // One-time migration from 1.1: the header mascot is bigger by default now.
     if (!saved.prefs || !saved.prefs.ui2) {
       if (!saved.prefs || saved.prefs.size == null || saved.prefs.size === 60 || saved.prefs.size === 76) db.prefs.size = 84;
@@ -117,7 +117,7 @@ App.setDB = next => {
   const fresh = blank();
   Object.assign(db, fresh, next, { prefs });
   Object.assign(prefs, DEFAULT_PREFS, next.prefs || {});
-  for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
+  for (const k of ['providers', 'chats', 'library', 'ideas', 'goals', 'projects', 'memories', 'automations', 'tasks', 'events', 'connections', 'activity', 'recent']) if (!Array.isArray(db[k])) db[k] = [];
 };
 App.ensureFreeProvider = ensureFreeProvider;
 App.freeProvider = freeProvider;
@@ -153,7 +153,7 @@ function setMood(m, ms = 0) {
   if (ms) moodTimer = setTimeout(() => { if (App.mood === m && !window.Call?.active) setMood('idle'); }, ms);
 }
 App.mood = 'idle';
-App.VERSION = '1.4.0';
+App.VERSION = '1.5.0';
 App.setMood = setMood;
 App.syncBuddies = syncBuddies;
 function paint() {
@@ -228,7 +228,7 @@ App.setBgImage = setBgImage; App.loadBackground = loadBackground;
 
 /* ---------- navigation ---------- */
 const NAV = ['Chat', 'Library', 'Ideas', 'Goals', 'Tools'];
-const SUBPAGES = ['providers', 'appearance', 'settings', 'projects', 'memories', 'automation', 'tasks', 'goals', 'upcoming', 'activity', 'connections', 'help', 'about', 'profile'];
+const SUBPAGES = ['providers', 'appearance', 'settings', 'projects', 'memories', 'automation', 'tasks', 'goals', 'upcoming', 'activity', 'connections', 'calendar', 'help', 'about', 'profile'];
 let navReady = false;
 function updateNav() {
   const nav = $('nav');
@@ -414,7 +414,7 @@ function openDrawer() {
   const p = prefs;
   const sel = App.modelSelection?.();
   const groups = [
-    ['Workspace', [['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['automation', 'Automation', 'bolt'], ['upcoming', 'Upcoming', 'Upcoming'], ['library', 'Library', 'Library'], ['tools', 'Tools', 'Tools']]],
+    ['Workspace', [['calendar', 'Calendar', 'Upcoming'], ['projects', 'Projects', 'Projects'], ['memories', 'Memories', 'Memories'], ['automation', 'Automation', 'bolt'], ['upcoming', 'Upcoming', 'Upcoming'], ['library', 'Library', 'Library'], ['tools', 'Tools', 'Tools']]],
     ['Setup', [['providers', 'Models', 'key'], ['connections', 'Connections', 'web'], ['settings', 'Settings', 'Settings']]],
   ];
   const tiles = groups.map(([title, items]) => `<div class="dSection"><span>${title}</span></div><div class="dTiles">${items.map(([k, label, ic]) => `<button type="button" data-do="go:${k}" class="dTile${page === k ? ' on' : ''}"><span class="tileIcon">${icon(ic)}</span><span>${label}</span></button>`).join('')}</div>`).join('');
@@ -435,7 +435,7 @@ function openDrawer() {
     ${tiles}
     <div class="dFoot">
       <div class="themeRow" role="group" aria-label="Theme">${['Light', 'Dark', 'System'].map((t, j) => B('theme:' + t, t, ['sun', 'moon', 'system'][j], p.theme === t ? 'current' : '')).join('')}</div>
-      <small>0vo · v${App.VERSION || '1.4.0'}</small>
+      <small>0vo · v${App.VERSION || '1.5.0'}</small>
     </div>
   </div></div>`;
   clearTimeout(closeTimer); closeTimer = 0;

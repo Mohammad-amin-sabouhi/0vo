@@ -8,7 +8,7 @@ BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-35/android.jar"
 if [ -n "${JAVA_HOME:-}" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 JAVAC="javac"; KEYTOOL="keytool"
-VERSION="1.4.0"
+VERSION="1.5.0"
 OUT="$ROOT/build"
 DIST="$ROOT/dist"
 
@@ -28,7 +28,7 @@ echo "==> Linking resources and assets"
   --java "$OUT/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 5 --version-name "$VERSION" \
+  --version-code 6 --version-name "$VERSION" \
   "$OUT/res.zip" --auto-add-overlay
 
 echo "==> Compiling Java"

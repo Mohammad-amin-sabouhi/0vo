@@ -54,6 +54,42 @@ function modelSelection() {
 App.modelSelection = modelSelection;
 App.autoModelSelection = autoModelSelection;
 App.modelScore = modelScore;
+/* Model rotation: a ranked list of ready models. If the first one fails or
+   stalls, generation retries on the next one, so the user always gets a reply. */
+function modelRotation() {
+  const seen = new Set(), out = [];
+  // In manual mode the user's chosen model goes first, but the other ready
+  // providers still back it up, so a dead endpoint never blocks an answer.
+  const manual = manualModelSelection();
+  if (manual && prefs.modelMode === 'manual') {
+    seen.add(manual.provider.id + '|' + manual.model);
+    out.push({ provider: manual.provider, model: manual.model, auto: false, score: modelScore(manual.provider, manual.model), benched: false, manual: true });
+  }
+  for (const p of App.db.providers) {
+    if (!Array.isArray(p.models) || !p.models.length || (p.auth !== 'none' && !p.apiKey)) continue;
+    for (const m of p.models.slice().sort((a, b) => modelScore(p, a) - modelScore(p, b))) {
+      const key = p.id + '|' + m;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ provider: p, model: m, auto: true, score: modelScore(p, m), benched: modelBenched(p, m) });
+    }
+  }
+  // The manual pick keeps the top spot; the rest are ranked by speed with
+  // recently failed models benched to the end.
+  out.sort((a, b) => (a.manual ? -1 : 0) - (b.manual ? -1 : 0) || (a.benched ? 1 : 0) - (b.benched ? 1 : 0) || (a.score ?? 2000) - (b.score ?? 2000));
+  return out;
+}
+App.modelRotation = modelRotation;
+const MODEL_COOLDOWN = 90e3; // seconds a model is benched after a hard failure
+function modelBenched(p, m) {
+  const t = p.failures?.[m];
+  return !!(t && Date.now() - t < MODEL_COOLDOWN);
+}
+function noteModelFailure(p, m) {
+  p.failures = p.failures || {}; p.failures[m] = Date.now();
+  try { App.save?.(); } catch {}
+}
+function clearModelFailure(p, m) { if (p.failures) { delete p.failures[m]; try { App.save?.(); } catch {} } }
 
 function currentChat() {
   let c = App.db.chats.find(x => x.id === App.db.currentChatId);
@@ -326,17 +362,19 @@ function buildApiMessages(c, beforeIndex) {
   }
   return out;
 }
-/* Smart detail: decide how much explanation the request needs. */
+/* Smart detail: decide how much explanation the request needs.
+   This only tunes answer length. It never blocks a reply: every request gets a
+   full answer, short or long, and the model must always respond. */
 const DEEP_RE = /(چرا|چگونه|چطور|چطوری|توضیح|توضيح|مقایسه|تحلیل|مراحل|آموزش|کد|برنامه|خطا|باگ|رفع|راهنما|چیه|فرق|why|how|explain|compare|difference|analy[sz]e|step[ -]by[ -]step|guide|tutorial|walk ?through|code|debug|error|fix|write a|design|plan|architecture|strategy|pros and cons|مزایا|معایب)/i;
 function detailNote(text) {
   const t = String(text || '').trim();
-  if (!t) return '';
+  if (!t) return 'Always answer the user. Never reply with an empty message or a question about what to do; if the request is unclear, give your best answer and one short clarifying question at the end.';
   const words = t.split(/\s+/).filter(Boolean).length;
   const deep = t.length > 220 || words > 45 || DEEP_RE.test(t) || /\n/.test(t) || ((t.match(/[?؟]/g) || []).length >= 2) || /^\s*(\d+[.)]|[-*•])\s/m.test(t);
   const short = !deep && t.length <= 70 && words <= 10;
-  if (short) return 'Answer style: the request is simple. Reply very briefly: 1 to 2 short sentences, or one compact list. No intro, no filler, no restating the question.';
+  if (short) return 'Answer style: the request is simple. Reply very briefly: 1 to 2 short sentences, or one compact list. No intro, no filler, no restating the question. Always give a real answer.';
   if (deep) return 'Answer style: the request needs depth. Start with the direct answer in one or two sentences, then give the details: short headings, numbered steps, a table or a short code block where useful, and a practical conclusion or next step. Be specific with names, numbers, dates and sources when known. Keep every line useful.';
-  return 'Answer style: reply at a medium length. Give the direct answer first, then only the key details or one short example. Skip filler and long intros.';
+  return 'Answer style: reply at a medium length. Give the direct answer first, then only the key details or one short example. Skip filler and long intros. Always give a real answer.';
 }
 App.detailNote = detailNote;
 function systemPrompt(c, detail = '') {
@@ -393,7 +431,7 @@ async function autoMemory(c, msg, sel, userText) {
   try {
     if (prefs.autoMemory === false || !sel || !userText || !msg.content || msg.error || msg.stopped) return;
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 25000);
+    const timer = setTimeout(() => ctl.abort(), 12000);
     let res;
     try {
       res = await streamChat(sel.provider, sel.model, [{ role: 'user', content: 'User message:\n' + String(userText).slice(0, 3000) + '\n\nAssistant reply:\n' + String(msg.content).slice(0, 2500) }], {
@@ -522,50 +560,76 @@ async function runGeneration(c, msg, sel) {
   const idx = c.messages.indexOf(msg);
   const a = { chatId: c.id, msgIndex: idx, msg, controller, stream: null };
   App.active = a; paint(); updateComposer(); App.setMood?.('think');
-  const provider = sel.provider, model = sel.model;
+  // Rotation: try models in order until one answers. The chosen model goes first;
+  // the rest follow by speed, skipping models benched for a recent hard failure.
+  const rotation = [{ provider: sel.provider, model: sel.model },
+    ...modelRotation().filter(x => !(x.provider === sel.provider && x.model === sel.model))];
   const startedAt = performance.now(); let ttft = 0;
-  const useTools = !!prefs.agentTools && provider.kind !== 'gemini';
   const apiMsgs = buildApiMessages(c, idx);
   const lastUser = c.messages.slice(0, idx).filter(m => m.role === 'user').slice(-1)[0];
   const sysPrompt = systemPrompt(c, prefs.smartDetail ? detailNote(lastUser?.content) : '');
-  const steps = [{ label: 'Thinking with ' + model, status: 'running' }];
+  const steps = [{ label: 'Thinking with ' + sel.model, status: 'running' }];
   msg.steps = steps; msg.streamPhase = 'thinking';
   drawActive();
+  let provider = sel.provider, model = sel.model, usedRotation = 0;
   try {
-    for (let round = 0; round < 6; round++) {
-      let gotText = false;
-      msg.streamPhase = 'thinking';
-      const result = await streamChat(provider, model, apiMsgs, {
-        system: sysPrompt,
-        tools: useTools ? TOOL_DEFS : undefined,
-        signal: controller.signal,
-        onReasoning: t => { msg.reasoning = (msg.reasoning || '') + t; scheduleDraw(); },
-        onDelta: t => {
-          if (!gotText) { gotText = true; if (!ttft) ttft = Math.round(performance.now() - startedAt); msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); App.setMood?.('speak'); }
-          msg.content = (msg.content || '') + t; scheduleDraw();
-        },
-      });
-      if (result.toolCalls?.length && useTools) {
-        steps.forEach(s => { if (s.status === 'running') s.status = 'done'; });
-        apiMsgs.push({ role: 'assistant', content: result.text || '', toolCalls: result.toolCalls });
-        for (const tc of result.toolCalls) {
-          const argHint = tc.args?.query || tc.args?.url || tc.args?.name || tc.args?.expression || tc.args?.prompt || '';
-          const step = { label: App.toolLabel(tc.name) + (argHint ? ': ' + String(argHint).slice(0, 80) : ''), status: 'running', tool: tc.name };
-          steps.push(step); msg.streamPhase = 'thinking'; App.setMood?.('work'); scheduleDraw();
-          const t0 = performance.now();
-          let output;
-          try { output = await runTool(tc.name, tc.args); } catch (e) { output = 'Tool error: ' + e.message; }
-          step.ms = Math.round(performance.now() - t0);
-          step.status = /^Tool error|^Could not|^Search failed/.test(String(output)) ? 'error' : 'done';
-          step.detail = String(output);
-          apiMsgs.push({ role: 'tool', toolCallId: tc.id, content: String(output) });
-          scheduleDraw();
-        }
-        steps.push({ label: 'Writing answer', status: 'running' });
-        App.setMood?.('think');
-        continue;
+    for (let attempt = 0; attempt < Math.min(rotation.length, 4); attempt++) {
+      provider = rotation[attempt].provider; model = rotation[attempt].model;
+      const useTools = !!prefs.agentTools && provider.kind !== 'gemini';
+      if (attempt > 0) {
+        usedRotation = attempt;
+        steps.push({ label: 'Switching to ' + model + ' (' + provider.name + ')', status: 'running' });
+        msg.streamPhase = 'thinking'; msg.model = model; msg.provider = provider.name;
+        App.setMood?.('think'); scheduleDraw();
       }
-      break;
+      try {
+        for (let round = 0; round < 6; round++) {
+          let gotText = false;
+          msg.streamPhase = 'thinking';
+          const result = await streamChat(provider, model, apiMsgs, {
+            system: sysPrompt,
+            tools: useTools ? TOOL_DEFS : undefined,
+            signal: controller.signal,
+            onReasoning: t => { msg.reasoning = (msg.reasoning || '') + t; scheduleDraw(); },
+            onDelta: t => {
+              if (!gotText) { gotText = true; if (!ttft) ttft = Math.round(performance.now() - startedAt); msg.streamPhase = 'writing'; steps.forEach(s => { if (s.status === 'running') s.status = 'done'; }); App.setMood?.('speak'); }
+              msg.content = (msg.content || '') + t; scheduleDraw();
+            },
+          });
+          if (result.toolCalls?.length && useTools) {
+            steps.forEach(s => { if (s.status === 'running') s.status = 'done'; });
+            apiMsgs.push({ role: 'assistant', content: result.text || '', toolCalls: result.toolCalls });
+            for (const tc of result.toolCalls) {
+              const argHint = tc.args?.query || tc.args?.url || tc.args?.name || tc.args?.expression || tc.args?.prompt || '';
+              const step = { label: App.toolLabel(tc.name) + (argHint ? ': ' + String(argHint).slice(0, 80) : ''), status: 'running', tool: tc.name };
+              steps.push(step); msg.streamPhase = 'thinking'; App.setMood?.('work'); scheduleDraw();
+              const t0 = performance.now();
+              let output;
+              try { output = await runTool(tc.name, tc.args); } catch (e) { output = 'Tool error: ' + e.message; }
+              step.ms = Math.round(performance.now() - t0);
+              step.status = /^Tool error|^Could not|^Search failed/.test(String(output)) ? 'error' : 'done';
+              step.detail = String(output);
+              apiMsgs.push({ role: 'tool', toolCallId: tc.id, content: String(output) });
+              scheduleDraw();
+            }
+            steps.push({ label: 'Writing answer', status: 'running' });
+            App.setMood?.('think');
+            continue;
+          }
+          break;
+        }
+        clearModelFailure(provider, model);
+        break; // this model answered
+      } catch (e) {
+        const aborted = controller.signal.aborted || e.message === 'aborted';
+        if (aborted) throw e;
+        // This model failed: bench it and try the next one in the rotation.
+        noteModelFailure(provider, model);
+        steps.forEach(s => { if (s.status === 'running') s.status = 'done'; });
+        steps.push({ label: model + ' failed: ' + String(e.message || 'error').slice(0, 90), status: 'error' });
+        scheduleDraw();
+        if (attempt === Math.min(rotation.length, 4) - 1) throw e;
+      }
     }
     steps.forEach(s => { if (s.status === 'running') s.status = 'done'; });
     msg.streamPhase = '';
@@ -576,8 +640,8 @@ async function runGeneration(c, msg, sel) {
     // Remember real time to first token per model; Auto mode uses it to pick the fastest model.
     if (ttft > 0) { provider.timings = provider.timings || {}; provider.timings[model] = { ttft, at: Date.now() }; }
     const hadTool = steps.some(s => s.tool);
-    const kept = steps.filter(s => s.tool || s.status !== 'done' || steps.length < 3);
-    msg.steps = (hadTool || msg.reasoning) ? kept : [];
+    const kept = steps.filter(s => s.tool || s.status !== 'done' || steps.length < 3 || s.status === 'error');
+    msg.steps = (hadTool || msg.reasoning || usedRotation) ? kept : [];
     c.updatedAt = Date.now();
   } catch (e) {
     const aborted = controller.signal.aborted || e.message === 'aborted';
@@ -588,7 +652,7 @@ async function runGeneration(c, msg, sel) {
     } else {
       msg.error = true; msg.content = '**Request failed.** ' + (e.message || 'Unknown error');
       // Keep only tool steps on errors; the error card itself is the summary.
-      msg.steps = steps.filter(s => s.tool);
+      msg.steps = steps.filter(s => s.tool || s.status === 'error');
     }
     msg.ts = Date.now(); c.updatedAt = Date.now();
   } finally {

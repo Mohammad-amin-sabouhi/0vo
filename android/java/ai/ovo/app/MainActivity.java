@@ -639,6 +639,10 @@ public class MainActivity extends Activity {
                     conn.setReadTimeout(90000);
                     conn.setInstanceFollowRedirects(true);
                     conn.setRequestProperty("Accept-Encoding", "identity");
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                    conn.setUseCaches(false);
+                    // Keep-Alive keeps the TCP window open and the download fast.
+                    try { conn.setRequestProperty("Connection", "Keep-Alive"); } catch (Exception ignored) { }
                     int status = conn.getResponseCode();
                     if (status < 200 || status >= 300) throw new Exception("Download failed (HTTP " + status + ")");
                     final long total = Math.max(0, conn.getContentLengthLong());
@@ -662,10 +666,11 @@ public class MainActivity extends Activity {
                             return c;
                         }
                     };
-                    try (GZIPInputStream gz = new GZIPInputStream(counter); FileOutputStream fos = new FileOutputStream(part)) {
-                        byte[] buf = new byte[65536];
+                    try (GZIPInputStream gz = new GZIPInputStream(counter, 65536); FileOutputStream fos = new FileOutputStream(part)) {
+                        byte[] buf = new byte[262144];
                         int n;
                         while ((n = gz.read(buf)) != -1) fos.write(buf, 0, n);
+                        fos.flush();
                     }
                     if (!part.renameTo(out)) throw new Exception("Could not save the model file");
                     js("window.__asrDone && window.__asrDone(" + jsQuote(file) + ",true,'')");
@@ -785,7 +790,7 @@ public class MainActivity extends Activity {
             long got = 0, lastAt = 0;
             updateJs("downloading", 0, total, "");
             try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(tmp)) {
-                byte[] buf = new byte[65536];
+                byte[] buf = new byte[262144];
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     fos.write(buf, 0, n);

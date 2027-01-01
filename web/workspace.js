@@ -380,11 +380,14 @@ App.pages.upcoming = {
     const today = todayISO();
     const tasks = App.db.tasks.filter(t => !t.done).sort((a, b) => String(a.due || '9999-12-31').localeCompare(String(b.due || '9999-12-31')));
     const goals = App.db.goals.filter(g => !g.done).sort((a, b) => String(a.due).localeCompare(String(b.due)));
-    main.innerHTML = `<section class="narrow"><div class="bar"><div class="row" style="gap:6px"><button class="icon" type="button" data-do="go:tools" aria-label="Back">${icon('back')}</button><h1>Upcoming</h1></div><div class="headActions">${I('task:new', 'plus', 'New task')}</div></div>
-      ${!tasks.length && !goals.length ? emptyPage('All caught up', 'No open tasks or goals with due dates.', B('task:new', 'New task', 'plus', 'soft')) : ''}
+    const events = (App.db.events || []).filter(e => String(e.endDate || e.date) >= today).sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(0, 8);
+    main.innerHTML = `<section class="narrow"><div class="bar"><div class="row" style="gap:6px"><button class="icon" type="button" data-do="go:tools" aria-label="Back">${icon('back')}</button><h1>Upcoming</h1></div><div class="headActions">${I('task:new', 'plus', 'New task')}${I('go:calendar', 'Upcoming', 'Calendar')}</div></div>
+      ${!tasks.length && !goals.length && !events.length ? emptyPage('All caught up', 'No open tasks, goals or events.', B('task:new', 'New task', 'plus', 'soft')) : ''}
+      ${events.length ? `<h4 class="groupTitle">Calendar<span class="badge">${events.length}</span></h4><div class="calAgenda">${events.map(e => `<button type="button" class="calAgendaRow" data-do="cal:event:${e.id}"><span class="calStripe" style="background:var(--a)"></span><span class="grow" style="text-align:left"><strong>${esc(e.title)}</strong><small>${e.allDay ? 'All day' : esc(String(e.startTime || '').slice(0, 5))} · ${esc(fmtDate(new Date(e.date + 'T12:00:00')))}</small></span></button>`).join('')}</div>` : ''}
       ${tasks.length ? `<h4 class="groupTitle">Tasks<span class="badge">${tasks.length}</span></h4><div class="records tasks">${tasks.map(t => { const m = taskMeta(t); return `<article class="record task"><button class="read" data-do="task:edit:${t.id}"><span class="mark tTask">${icon('time')}</span><span class="grow"><em class="${m.over ? 'over' : ''}">${esc(m.text)}</em><strong>${esc(t.name)}</strong>${t.note ? `<span class="desc">${esc(t.note)}</span>` : ''}</span></button><div class="options">${I('task:toggle:' + t.id, 'check', 'Complete')}</div></article>`; }).join('')}</div>` : ''}
       ${goals.length ? `<h4 class="groupTitle">Goals<span class="badge">${goals.length}</span></h4>${goals.map(g => `<div class="card" style="border:1px solid var(--line);border-radius:18px;padding:15px;margin:10px 0;background:var(--lift)"><b style="font-size:12px;color:var(--mut)">Due ${esc(fmtDate(g.due))} · ${esc(g.priority || 'Medium')}</b>${B('goal:edit:' + g.id, g.name, 'Upcoming', 'full')}<small>${esc((g.tasks || []).filter(t => !t.done).map(t => t.name).join(' · ') || 'No open steps')}</small></div>`).join('')}` : ''}
-      ${tasks.length && !goals.length ? `<div class="row" style="margin-top:12px">${B('go:goals', 'Open Goals', 'Goals', 'soft grow')}</div>` : ''}</section>`;
+      ${tasks.length && !goals.length ? `<div class="row" style="margin-top:12px">${B('go:goals', 'Open Goals', 'Goals', 'soft grow')}</div>` : ''}
+      <div class="row" style="margin-top:12px">${B('go:calendar', 'Open Calendar', 'Upcoming', 'soft grow')}</div></section>`;
     paint();
   },
 };
@@ -401,6 +404,7 @@ App.pages.activity = {
 const toolGroups = [
   ['AI', [['providers', 'Model Providers', 'API keys, providers and models', 'key']]],
   ['Workspace', [
+    ['calendar', 'Calendar', 'Plan events on a month, week and day view', 'Upcoming'],
     ['projects', 'Projects', 'Shared context for chats and files', 'Projects'],
     ['memories', 'Memories', 'What your assistant remembers', 'Memories'],
     ['tasks', 'Tasks', 'To-dos with due dates and repeats', 'check'],
@@ -429,7 +433,7 @@ App.pages.Tools = {
     main.innerHTML = `<section class="narrow"><div class="bar"><h1>Tools</h1><div class="headActions">${I('search', 'search', 'Search')}</div></div>
       <p class="mut">Your agent, your keys, your data. Everything runs directly from this device.</p>
       ${toolGroups.map(([group, items]) => `<h4 class="groupTitle">${group}${group === 'AI' ? `<span class="badge">${configured ? configured + ' provider' + (configured > 1 ? 's' : '') : 'Not configured'}</span>` : ''}</h4><div class="settingsGroup">${items.map(([k, title, sub, ic]) => `<button type="button" data-do="${k === '__call' ? 'call' : 'go:' + k}"><span class="symbol">${icon(ic)}</span><span class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`).join('')}</div>`).join('')}
-      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.4.0')}</p></section>`;
+      <p class="mut center" style="margin-top:20px">0vo · v${esc(App.VERSION || '1.5.0')}</p></section>`;
     paint();
   },
 };

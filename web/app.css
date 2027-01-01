@@ -1006,3 +1006,62 @@ body.scrolling .answer,body.scrolling .record{content-visibility:auto}
 body.scrolling .msg,body.scrolling .record,body.scrolling .card{box-shadow:none!important}
 body.scrolling .welcome .hero:after{animation:none!important}
 @media (prefers-reduced-motion:reduce){.pulseDot,.welcome .hero:after{animation:none!important}}
+
+/* ---------- 1.5 calendar, model rotation, search engines ---------- */
+.calHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;flex-wrap:wrap}
+.calSeg{flex:none;width:auto}
+.calSeg button{min-height:34px;padding:5px 14px;font-size:12.5px}
+.calDow{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-bottom:3px}
+.calDow span{text-align:center;font-size:10.5px;font-weight:650;letter-spacing:.05em;text-transform:uppercase;color:var(--quiet);padding:3px 0}
+.calGrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.calCell{min-height:72px;border-radius:12px;background:var(--soft);border:1px solid transparent;display:flex;flex-direction:column;padding:3px;overflow:hidden;transition:background .15s,border-color .15s}
+.calCell:hover{border-color:var(--edge)}
+.calCell.out{opacity:.45}
+.calCell.today{background:var(--tint);border-color:color-mix(in srgb,var(--a) 35%,transparent)}
+.calCell.sel{border-color:var(--a)}
+.calDayNum{min-height:0;padding:2px 4px;font-size:12px;font-weight:600;color:var(--fg);justify-content:flex-start;border-radius:8px;background:none;width:fit-content}
+.calCell.today .calDayNum{background:var(--a);color:var(--paper);border-radius:50%;width:20px;height:20px;display:grid;place-items:center;padding:0;font-size:10.5px}
+.calChips{display:flex;flex-direction:column;gap:2px;min-width:0}
+.calChip{display:flex;align-items:center;gap:3px;min-height:0;padding:2px 5px;border-radius:7px;font-size:10.5px;font-weight:560;line-height:1.25;justify-content:flex-start;text-align:left;overflow:hidden;white-space:nowrap;background:none}
+.calChip b{font-weight:700;flex:none;font-size:9.5px}
+.calChip span,.calChip{overflow:hidden;text-overflow:ellipsis}
+.calChip.full{font-size:12px;padding:6px 9px;min-height:34px;border-radius:10px}
+.calChip.full b{font-size:11px}
+.calMore{min-height:0;padding:1px 5px;font-size:10px;color:var(--mut);justify-content:flex-start;border-radius:7px;background:none}
+.calMore:hover{color:var(--fg)}
+.calWeek{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.calCol{border-radius:14px;background:var(--soft);border:1px solid transparent;display:flex;flex-direction:column;min-height:150px;overflow:hidden}
+.calCol.today{background:var(--tint);border-color:color-mix(in srgb,var(--a) 35%,transparent)}
+.calColHead button{width:100%;min-height:0;padding:7px 4px;display:flex;flex-direction:column;gap:0;border-radius:14px 14px 0 0;background:none;font-size:10.5px;color:var(--mut)}
+.calColHead b{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.calColHead span{font-size:15px;font-weight:650;color:var(--fg)}
+.calCol.today .calColHead span{color:var(--a)}
+.calColBody{display:flex;flex-direction:column;gap:3px;padding:4px;flex:1}
+.calAllDay{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.calDay{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--lift)}
+.calHour{display:flex;align-items:stretch;border-bottom:1px solid var(--line);min-height:40px}
+.calHour:last-child{border-bottom:0}
+.calHourLabel{flex:none;width:52px;display:grid;place-items:center;font-size:11px;color:var(--quiet);font-variant-numeric:tabular-nums;border-right:1px solid var(--line);background:var(--soft)}
+.calHourBody{flex:1;display:flex;flex-direction:column;gap:3px;padding:3px 6px;min-width:0;cursor:pointer}
+.calHourBody:hover{background:var(--tint)}
+.calAgenda{display:flex;flex-direction:column;gap:6px}
+.calAgendaRow{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:14px;background:var(--lift);box-shadow:var(--glass);min-height:0;justify-content:flex-start}
+.calAgendaRow strong{display:block;font-size:14px;font-weight:600;text-align:left}
+.calAgendaRow small{display:block;font-size:12px;color:var(--mut);margin-top:1px;text-align:left}
+.calAgendaRow .icon{min-width:32px;min-height:32px;padding:6px;color:var(--quiet)}
+.calAgendaRow .icon svg{width:15px;height:15px}
+.calStripe{flex:none;width:4px;height:34px;border-radius:4px}
+
+/* mobile calendar tweaks */
+@media(max-width:600px){
+  .calCell{min-height:58px;padding:2px}
+  .calChip{font-size:9px;padding:2px 4px}
+  .calChip b{display:none}
+  .calGrid,.calWeek{gap:2px}
+  .calDow span{font-size:9.5px}
+  .calHourLabel{width:42px;font-size:10px}
+}
+@media(max-width:380px){
+  .calCell{min-height:48px}
+  .calChip{font-size:8.5px}
+}
